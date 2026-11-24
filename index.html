@@ -250,6 +250,18 @@
   #scanDock.inpip .vwrap{aspect-ratio:4/3;}
   #scanDock #dkPip.on{background:var(--primary);color:#fff;border-color:var(--primary);}
   #scanDock.live .dk-head b::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--danger);margin-right:6px;animation:pulse 1.4s infinite;}
+  /* ===== salary settings modal ===== */
+  .rt-modal{max-width:640px !important;}
+  .rt-grid{display:grid;grid-template-columns:110px 1fr 1fr;gap:6px 8px;align-items:center;margin:6px 0;}
+  .rt-grid .hd{font-size:.72rem;font-weight:800;text-transform:uppercase;color:var(--muted);}
+  .rt-grid .dn{font-weight:700;font-size:.85rem;}
+  .rt-grid input{width:100%;box-sizing:border-box;}
+  .rt-base{background:var(--input);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:8px 0;}
+  .rt-sum{width:100%;border-collapse:collapse;font-size:.8rem;margin-top:4px;}
+  .rt-sum td,.rt-sum th{padding:4px 6px;border-bottom:1px solid var(--border);text-align:left;}
+  .rt-sum tr.sel{background:var(--input);} .rt-sum tbody tr{cursor:pointer;}
+  .rt-tools{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;}
+  .rt-tools .btn{padding:6px 10px;font-size:.78rem;}
   /* ===== main dashboard: face scan + scan log ===== */
   .scanlog{margin:10px 0;padding:10px 12px;}
   .scanlog .sl-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;}
@@ -302,6 +314,7 @@
       <div class="qrbtns">
         <button class="btn" id="scanBtn" title="Open the webcam and mark attendance by scanning QR cards">📷 Scan QR attendance</button>
         <button class="btn" id="mainFaceBtn" title="Identify the person in front of the camera by face (works even while the scanner is floating in the other display)">🙂 Scan face</button>
+        <button class="btn btn-ghost" id="rateBtn" title="Set each technician's daily salary and transport, with different amounts for different weekdays. Filled in automatically on check-in.">💰 Salary settings</button>
         <button class="btn btn-ghost" id="qrCardsBtn" title="Create printable QR attendance cards">🪪 QR cards</button>
         <button class="btn btn-ghost" id="faceEnrollBtn" title="Optional: register faces so people can check in by face">🙂 Face enroll</button>
       </div>
@@ -478,12 +491,138 @@ $('pwToggle').addEventListener('click', () => { const s = $('lp').type === 'pass
 $('logoutBtn').addEventListener('click', () => { try{ sessionStorage.removeItem(SESSION_KEY); }catch(e){} location.reload(); });
 try{ const s = sessionStorage.getItem(SESSION_KEY); if(s){ admin = JSON.parse(s); } }catch(e){}
 
+/* =====================================================================
+ * Per-technician salary rates (Salary settings)
+ * Each technician can have a base daily salary / transport, plus optional different amounts for any
+ * weekday (e.g. a higher Sunday rate). Used automatically on QR/face check-in and when you press Present /
+ * Half day. Order of priority: weekday amount -> technician base amount -> the Defaults box.
+ * Stored in the DATABASE (table salary_rates, via the listSalaryRates / saveSalaryRates backend functions),
+ * so every computer sees the same amounts. A copy is kept in this browser as an offline fallback.
+ * ===================================================================== */
+const RATE_KEY = 'techSalaryRates';
+const RATE_SYNC_KEY = 'techSalaryRatesSynced';
+let ratesCache = null, ratesWarned = false;
+const localRates = () => { try{ const o = JSON.parse(localStorage.getItem(RATE_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; }catch(e){ return {}; } };
+const mirrorRates = o => { try{ localStorage.setItem(RATE_KEY, JSON.stringify(o)); localStorage.setItem(RATE_SYNC_KEY, '1'); }catch(e){} };
+function loadRates(){ return ratesCache || localRates(); }
+/* Reads the rates from the database. If the database has none yet but this browser holds settings saved by an
+   older version (never synced), those are offered for upload: open Salary settings and press Save. */
+async function refreshRates(quiet){
+  try{
+    const db = (await gsRun('listSalaryRates')) || {};
+    const loc = localRates(), neverSynced = !localStorage.getItem(RATE_SYNC_KEY);
+    if(!Object.keys(db).length && neverSynced && Object.keys(loc).length){
+      ratesCache = loc;
+      if(!quiet) toast('Your salary settings are only in this browser. Open 💰 Salary settings and press Save to store them in the database.');
+    }else{ ratesCache = db; mirrorRates(db); }
+    return true;
+  }catch(e){
+    ratesCache = ratesCache || localRates();
+    if(!quiet && !ratesWarned){ ratesWarned = true; toast('⚠ Could not load salary settings from the server (' + (e.message || e) + '). Using the copy saved in this browser.'); }
+    return false;
+  }
+}
+async function saveRates(o){ await gsRun('saveSalaryRates', o, admin && admin.id); ratesCache = o; mirrorRates(o); }
+const numOrNull = v => (v === '' || v == null || isNaN(Number(v))) ? null : Number(v);
+function rateFor(id, day){
+  const r = loadRates()[String(id)] || {}, wd = new Date((day || ymd(new Date())) + 'T00:00:00').getDay(), o = (r.d || {})[wd] || {};
+  const pick = (k, dflt) => { const a = numOrNull(o[k]); if(a !== null) return { v:a, src:'day' }; const b = numOrNull(r[k]); if(b !== null) return { v:b, src:'tech' }; return { v:dflt, src:'default' }; };
+  const s = pick('sal', Number($('defSal').value) || 0), t = pick('tr', Number($('defTr').value) || 0);
+  return { sal:s.v, tr:t.v, custom: !(s.src === 'default' && t.src === 'default') };
+}
+const RT_DAYS = [[1,'Monday'],[2,'Tuesday'],[3,'Wednesday'],[4,'Thursday'],[5,'Friday'],[6,'Saturday'],[0,'Sunday']];
+function cleanRates(w){
+  const out = {};
+  Object.keys(w).forEach(id => {
+    const r = w[id] || {}, c = {}, d = {};
+    ['sal','tr'].forEach(k => { const v = numOrNull(r[k]); if(v !== null && v >= 0) c[k] = v; });
+    Object.keys(r.d || {}).forEach(wd => { const e = {}; ['sal','tr'].forEach(k => { const v = numOrNull(r.d[wd][k]); if(v !== null && v >= 0) e[k] = v; }); if(Object.keys(e).length) d[wd] = e; });
+    if(Object.keys(d).length) c.d = d;
+    if(Object.keys(c).length) out[id] = c;
+  });
+  return out;
+}
+async function openRateSettings(){
+  if(!techs.length){ toast('No technicians loaded.'); return; }
+  await refreshRates(true);                 // pick up changes made on another computer
+  const work = JSON.parse(JSON.stringify(loadRates()));
+  let cur = String(techs[0].id);
+  const ov = document.createElement('div'); ov.className = 'overlay';
+  ov.innerHTML = `<div class="modal rt-modal" role="dialog" aria-modal="true"><h2>💰 Salary settings</h2><div class="body">
+    <div class="defhint">Set each technician's own daily salary and transport. Optionally set a different amount for a weekday (leave a box empty to use the technician's base amount; an empty base uses the <b>Defaults</b> box). These amounts fill in automatically when someone checks in or you press Present / Half day. Half day = half the salary. Saved in the database, so every computer uses the same amounts.</div>
+    <label for="rtWho" style="margin-top:8px;display:block;">Technician</label><select id="rtWho"></select>
+    <div class="rt-base"><div class="rt-grid"><span class="hd">Base amount</span><span class="hd">Daily salary</span><span class="hd">Transport</span>
+      <span class="dn">Every day</span><input type="number" min="0" step="0.01" data-k="sal" id="rtBaseSal"><input type="number" min="0" step="0.01" data-k="tr" id="rtBaseTr"></div></div>
+    <div class="rt-grid" id="rtDays"><span class="hd">Different on…</span><span class="hd">Daily salary</span><span class="hd">Transport</span></div>
+    <div class="rt-tools"><button type="button" class="btn btn-ghost" id="rtCopyAll">Copy this to all technicians</button><button type="button" class="btn btn-ghost" id="rtClear">Clear this technician</button>
+      <button type="button" class="btn btn-ghost" id="rtExport">⬇ Export</button><button type="button" class="btn btn-ghost" id="rtImport">⬆ Import</button><input type="file" id="rtFile" accept="application/json,.json" class="hidden"></div>
+    <h3>All technicians (tap a row to edit)</h3>
+    <table class="rt-sum"><thead><tr><th>Name</th><th>Salary</th><th>Transport</th><th>Weekday rates</th></tr></thead><tbody id="rtSum"></tbody></table>
+  </div><div class="foot"><button class="btn btn-ghost" id="rtClose">Cancel</button><button class="btn" id="rtSave">Save</button></div></div>`;
+  document.body.appendChild(ov);
+  const q = id => ov.querySelector('#' + id);
+  const days = q('rtDays');
+  RT_DAYS.forEach(([wd, nm]) => { days.insertAdjacentHTML('beforeend', `<span class="dn">${nm}</span><input type="number" min="0" step="0.01" data-wd="${wd}" data-k="sal"><input type="number" min="0" step="0.01" data-wd="${wd}" data-k="tr">`); });
+  q('rtWho').innerHTML = techs.map(t => `<option value="${esc(String(t.id))}">${esc(t.name)}</option>`).join('');
+  const rec = () => (work[cur] = work[cur] || {});
+  const val = v => (v == null || v === '') ? '' : v;
+  function drawSum(){
+    q('rtSum').innerHTML = techs.map(t => { const id = String(t.id), r = work[id] || {}, n = Object.keys(r.d || {}).length;
+      return `<tr data-id="${esc(id)}" class="${id === cur ? 'sel' : ''}"><td>${esc(t.name)}</td><td>${r.sal != null && r.sal !== '' ? esc(rs(r.sal)) : '—'}</td><td>${r.tr != null && r.tr !== '' ? esc(rs(r.tr)) : '—'}</td><td>${n ? n + ' day' + (n > 1 ? 's' : '') : '—'}</td></tr>`; }).join('');
+  }
+  function draw(){
+    const r = work[cur] || {}, dS = Number($('defSal').value) || 0, dT = Number($('defTr').value) || 0;
+    q('rtWho').value = cur;
+    q('rtBaseSal').value = val(r.sal); q('rtBaseTr').value = val(r.tr);
+    q('rtBaseSal').placeholder = dS ? 'Default ' + dS : '0.00'; q('rtBaseTr').placeholder = dT ? 'Default ' + dT : '0.00';
+    days.querySelectorAll('input').forEach(inp => { const e = (r.d || {})[inp.dataset.wd] || {}; inp.value = val(e[inp.dataset.k]);
+      inp.placeholder = String(inp.dataset.k === 'sal' ? (r.sal != null && r.sal !== '' ? r.sal : (dS || 'base')) : (r.tr != null && r.tr !== '' ? r.tr : (dT || 'base'))); });
+    drawSum();
+  }
+  ov.addEventListener('input', e => {
+    const inp = e.target; if(!inp.dataset || !inp.dataset.k) return;
+    if(inp.dataset.wd !== undefined){ const r = rec(); r.d = r.d || {}; r.d[inp.dataset.wd] = r.d[inp.dataset.wd] || {}; r.d[inp.dataset.wd][inp.dataset.k] = inp.value; }
+    else rec()[inp.dataset.k] = inp.value;
+    drawSum();
+  });
+  q('rtWho').addEventListener('change', () => { cur = q('rtWho').value; draw(); });
+  q('rtSum').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if(tr){ cur = tr.dataset.id; draw(); } });
+  q('rtClear').addEventListener('click', () => { delete work[cur]; draw(); });
+  q('rtCopyAll').addEventListener('click', async () => {
+    if(!(await modal({ title:'Copy to everyone', html:'Copy these amounts (base + weekday amounts) to <b>all ' + techs.length + ' technicians</b>? Their current settings will be replaced.', ok:'Copy to all' }))) return;
+    const src = JSON.parse(JSON.stringify(work[cur] || {})); techs.forEach(t => { work[String(t.id)] = JSON.parse(JSON.stringify(src)); }); draw(); toast('Copied to all technicians - press Save to keep it.');
+  });
+  q('rtExport').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(cleanRates(work), null, 2)], { type:'application/json' }), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'salary-settings-' + ymd(new Date()) + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  });
+  q('rtImport').addEventListener('click', () => q('rtFile').click());
+  q('rtFile').addEventListener('change', async () => {
+    const f = q('rtFile').files[0]; if(!f) return;
+    try{ const o = JSON.parse(await f.text()); if(!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('bad file');
+      Object.keys(work).forEach(k => delete work[k]); Object.assign(work, o); draw(); toast('Imported - press Save to keep it.'); }
+    catch(err){ toast('That file is not a valid salary settings file.'); }
+    q('rtFile').value = '';
+  });
+  const close = () => ov.remove();
+  q('rtClose').addEventListener('click', close);
+  q('rtSave').addEventListener('click', async () => {
+    const c = cleanRates(work), btn = q('rtSave'); btn.disabled = true; btn.textContent = 'Saving…';
+    try{ await saveRates(c); }
+    catch(err){ btn.disabled = false; btn.textContent = 'Save'; toast('Could not save to the database: ' + (err.message || err)); return; }
+    close(); updateDefHint(); toast('✔ Salary settings saved for ' + Object.keys(c).length + ' technician' + (Object.keys(c).length === 1 ? '' : 's') + '.');
+  });
+  draw();
+}
+$('rateBtn').addEventListener('click', openRateSettings);
+
 /* ---------- startup ---------- */
 function updateDefHint(){
   const s = Number($('defSal').value) || 0, t = Number($('defTr').value) || 0;
   $('defHint').textContent = (s || t) ? 'Present = salary ' + rs(s) + ' + transport ' + rs(t) + ' · Half day = salary ' + rs(s / 2) + ' + transport ' + rs(t)
     : 'Set a default salary and transport so the amounts fill in automatically.';
-  $('defaultsBox').open = !(s || t) || $('defaultsBox').open;
+  if(Object.keys(loadRates()).length) $('defHint').textContent += ' · Technicians with their own rates (💰 Salary settings) use those instead.';
+  $('defaultsBox').open = !(s || t) ? !Object.keys(loadRates()).length : $('defaultsBox').open;
 }
 /* Show a message inside the card grid WITHOUT destroying the gridWork / gridOff containers. */
 function setCards(html){ $('gridOff').innerHTML = ''; $('gridWork').innerHTML = html; }
@@ -509,6 +648,8 @@ async function start(){
     techs = all.filter(t => t.active && t.role !== 'admin').sort((a,b) => a.name.localeCompare(b.name));
   }catch(e){ setCards('<div class="empty">Could not load technicians: ' + esc(e.message) + '<br><button class="btn" onclick="location.reload()" style="margin-top:10px;">Retry</button></div>'); return; }
   $('dayInput').value = currentDay;
+  await refreshRates();            // salary settings from the database
+  updateDefHint();
   loadDay();
   if(typeof scanProgress === 'function') scanProgress();
   if(typeof autoStartScan === 'function') autoStartScan();
@@ -859,7 +1000,7 @@ function setAttendance(card, a){
   card.dataset.att = a;
   card.querySelectorAll('.att button').forEach(b => b.classList.toggle('on', b.dataset.a === a));
   const sal = card.querySelector('[data-f="salDue"]'), tr = card.querySelector('[data-f="trDue"]');
-  const dS = Number($('defSal').value) || 0, dT = Number($('defTr').value) || 0;
+  const rt = rateFor(card.dataset.id, currentDay), dS = rt.sal, dT = rt.tr;      // technician / weekday rate, else Defaults
   const free = (el, key) => el.value === '' || Number(el.value) === 0 || el.value === card.dataset[key];
   if(a === 'absent' || a === 'leave'){ sal.value = 0; tr.value = 0; card.dataset.autoSal = ''; card.dataset.autoTr = '';
     card.querySelector('[data-f="timeIn"]').value = ''; card.querySelector('[data-f="timeOut"]').value = ''; updateHrs(card);
@@ -931,8 +1072,8 @@ document.addEventListener('keydown', e => {
 $('bulkPresent').addEventListener('click', async () => {
   const targets = Array.from(document.querySelectorAll('.tc')).filter(c => !c.classList.contains('filtered') && !existing[c.dataset.id] && !c.dataset.att);
   if(!targets.length){ toast('Nothing to mark — every shown technician already has a status.'); return; }
-  if(!(Number($('defSal').value) > 0)){
-    const ok = await modal({ title:'No default salary set', html:'Default daily salary is 0, so amounts will stay empty. Mark ' + targets.length + ' technician' + (targets.length === 1 ? '' : 's') + ' as Present anyway?', ok:'Mark as Present' });
+  if(targets.some(c => !(rateFor(c.dataset.id, currentDay).sal > 0))){
+    const ok = await modal({ title:'No salary set', html:'Some technicians have no salary set (Defaults or 💰 Salary settings), so their amounts will stay empty. Mark ' + targets.length + ' technician' + (targets.length === 1 ? '' : 's') + ' as Present anyway?', ok:'Mark as Present' });
     if(!ok) return;
   }
   targets.forEach(c => setAttendance(c, 'present'));
@@ -1521,14 +1662,14 @@ async function markFromQr(data, opts){
   if(mode === 'in'){
     if(e && e.time_in && (e.attendance === 'present' || e.attendance === 'half_day'))
       return { kind:'dup', text:t.name + ' — already checked in at ' + short(e.time_in), say:t.name + ', already checked in' };
-    const dS = Number($('defSal').value) || 0, dT = Number($('defTr').value) || 0, rate = Number($('defEtf').value) || 0;
+    const rt = rateFor(t.id, day), dS = rt.sal, dT = rt.tr, rate = Number($('defEtf').value) || 0;   // technician / weekday rate, else Defaults
     att     = (e && e.attendance === 'half_day') ? 'half_day' : 'present';
     timeIn  = time; timeOut = e ? (e.time_out || null) : null;
     salDue  = e && num(e.salary_due) > 0 ? num(e.salary_due) : (att === 'half_day' ? +(dS / 2).toFixed(2) : dS);
     trDue   = e && num(e.transport_due) > 0 ? num(e.transport_due) : dT;
     const member = etfSet.has(t.id) || (e && num(e.etf_deduction) > 0);
     etf     = e && num(e.etf_deduction) > 0 ? num(e.etf_deduction) : (member && rate ? +(salDue * rate / 100).toFixed(2) : 0);
-    msg     = '✔ ' + t.name + ' — IN ' + time + (dS ? '' : ' (set Defaults to auto-fill salary)');
+    msg     = '✔ ' + t.name + ' — IN ' + time + (salDue ? ' · ' + rs(salDue) : ' (no salary set — use 💰 Salary settings)');
     say     = t.name + ', checked in';
   }else{
     if(!e || !e.time_in) throw new Error(t.name + ' has no check-in today — choose IN mode to mark them manually.');
