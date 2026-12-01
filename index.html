@@ -192,6 +192,7 @@
   .scanmode button.on{background:var(--primary);border-color:var(--primary);color:#fff;}
   .vwrap{position:relative;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:4/3;}
   .vwrap video{width:100%;height:100%;object-fit:cover;display:block;}
+  .vwrap video.mirror{transform:scaleX(-1);}   /* preview only - QR / face reading uses the unflipped frame */
   .vwrap .frame{position:absolute;inset:18%;border:3px solid rgba(255,255,255,.85);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.28);pointer-events:none;}
   .scanres{margin:10px 0 6px;padding:12px;border-radius:10px;font-weight:700;font-size:.95rem;text-align:center;border:1px solid var(--border);background:var(--input);color:var(--muted);}
   .scanres.ok{background:var(--ok-bg);border-color:var(--success);color:var(--success);}
@@ -389,6 +390,7 @@
   <div class="dk-more">
     <div class="dk-opts">
       <label><input type="checkbox" id="optSound" checked /> 🔊 Sound</label>
+      <label title="Show the front camera / webcam like a mirror, so the card moves the same way your hand does"><input type="checkbox" id="optMirror" checked /> 🪞 Mirror camera</label>
       <label><input type="checkbox" id="optVoice" /> 🗣 Say name</label>
       <label><input type="checkbox" id="optAuto" /> ▶ Auto-start</label>
       <label title="When you switch to another tab or app, the scanner pops out and floats on top"><input type="checkbox" id="optPip" /> 🪟 Auto-float when I leave this tab</label>
@@ -1155,13 +1157,13 @@ const hhmm = d => String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinut
 
 /* ---------- saved options ---------- */
 const OPT_KEY = 'qrScanOpts';
-function loadOpts(){ try{ return Object.assign({ sound:true, voice:false, auto:false, pip:false, compact:false, mode:'auto', cut:'16:00' }, JSON.parse(localStorage.getItem(OPT_KEY) || '{}')); }catch(e){ return { sound:true, voice:false, auto:false, pip:false, compact:false, mode:'auto', cut:'16:00' }; } }
-function saveOpts(){ try{ localStorage.setItem(OPT_KEY, JSON.stringify({ sound:$('optSound').checked, voice:$('optVoice').checked, auto:$('optAuto').checked, pip:$('optPip').checked, compact:$('scanDock').classList.contains('compact'), mode:scanMode, cut:$('optCut').value || '16:00' })); }catch(e){} }
-(function initOpts(){ const o = loadOpts(); $('optSound').checked = o.sound; $('optVoice').checked = o.voice; $('optAuto').checked = o.auto; $('optPip').checked = o.pip; $('scanDock').classList.toggle('compact', o.compact);
+function loadOpts(){ try{ return Object.assign({ sound:true, mirror:true, voice:false, auto:false, pip:false, compact:false, mode:'auto', cut:'16:00' }, JSON.parse(localStorage.getItem(OPT_KEY) || '{}')); }catch(e){ return { sound:true, mirror:true, voice:false, auto:false, pip:false, compact:false, mode:'auto', cut:'16:00' }; } }
+function saveOpts(){ try{ localStorage.setItem(OPT_KEY, JSON.stringify({ sound:$('optSound').checked, mirror:$('optMirror').checked, voice:$('optVoice').checked, auto:$('optAuto').checked, pip:$('optPip').checked, compact:$('scanDock').classList.contains('compact'), mode:scanMode, cut:$('optCut').value || '16:00' })); }catch(e){} }
+(function initOpts(){ const o = loadOpts(); $('optSound').checked = o.sound; $('optMirror').checked = o.mirror; $('optVoice').checked = o.voice; $('optAuto').checked = o.auto; $('optPip').checked = o.pip; $('scanDock').classList.toggle('compact', o.compact);
   scanMode = ['auto','in','out'].includes(o.mode) ? o.mode : 'auto'; $('optCut').value = o.cut || '16:00';
   $('scanMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === scanMode)); })();
 $('optCut').addEventListener('change', () => { if(!$('optCut').value) $('optCut').value = '16:00'; saveOpts(); lastScan = { code:'', at:0 }; scanSay('', readyText()); });
-['optSound','optVoice','optAuto','optPip'].forEach(id => $(id).addEventListener('change', () => { saveOpts(); if(id === 'optSound' && $('optSound').checked){ ensureAudio(); playTone('ok'); } }));
+['optSound','optMirror','optVoice','optAuto','optPip'].forEach(id => $(id).addEventListener('change', () => { saveOpts(); if(id === 'optSound' && $('optSound').checked){ ensureAudio(); playTone('ok'); } if(id === 'optMirror') applyMirror(); }));
 $('dkMin').addEventListener('click', () => { $('scanDock').classList.toggle('compact'); saveOpts(); });
 
 /* ---------- sound (browsers only allow audio after one click/key on the page) ---------- */
@@ -1354,6 +1356,12 @@ async function keepAwake(){
 }
 document.addEventListener('visibilitychange', () => { if(!document.hidden){ keepAwake(); document.title = ORIG_TITLE; } });
 
+/* Mirror the preview for a webcam / front camera. A phone's rear camera is never flipped. */
+function applyMirror(){
+  const v = $('scanVideo'), tr = scanStream && scanStream.getVideoTracks()[0];
+  const facing = tr && tr.getSettings ? tr.getSettings().facingMode : '';
+  v.classList.toggle('mirror', $('optMirror').checked && facing !== 'environment');
+}
 async function startCamera(){
   stopCamera();
   scanSay('', 'Starting camera…');
@@ -1368,7 +1376,7 @@ async function startCamera(){
   scanStream.getVideoTracks().forEach(tr => tr.addEventListener('ended', () => {
     if(!scanWanted) return; scanSay('err', 'Camera stopped — retrying…'); stopCamera(); setTimeout(() => { if(scanWanted) startCamera(); }, 3000);
   }));
-  const v = $('scanVideo'); v.srcObject = scanStream;
+  const v = $('scanVideo'); v.srcObject = scanStream; applyMirror();
   try{ await v.play(); }catch(e){}
   $('scanDock').classList.add('live');
   scanSay('', (scanAudio && scanAudio.state === 'running') || !$('optSound').checked ? readyText() : readyText() + '  (🔇 click anywhere on the page once to enable sound)');
@@ -1535,7 +1543,7 @@ async function openFaceEnroll(){
   const ov = document.createElement('div'); ov.className = 'overlay';
   ov.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><h2>🙂 Face enrolment</h2><div class="body">
     <label for="feWho">Person</label><select id="feWho"></select>
-    <div class="vwrap" style="margin-top:8px;"><video id="feVid" muted playsinline></video></div>
+    <div class="vwrap" style="margin-top:8px;"><video id="feVid" class="mirror" muted playsinline></video></div>
     <div class="fe-msg" id="feMsg">Loading camera and face models…</div>
     <div class="fe-list" id="feShots"></div>
     <div class="defhint">Take 3-5 photos: straight, slightly left, slightly right, with and without glasses/cap. Only numbers are saved, not the photos. Get the person's consent first.</div>
