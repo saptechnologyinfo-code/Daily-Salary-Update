@@ -1651,7 +1651,7 @@ async function handleScan(data, src){
 
 /* ---------- attendance log: who was marked, when, and by which method ---------- */
 const AL_METHOD = { fingerprint:'👆 Fingerprint', face:'🙂 Face', qr:'📷 QR', card:'💳 Card' };
-const AL_ACTION = { in:'IN', out:'OUT', skipped:'Ignored (already marked)' };
+const AL_ACTION = { in:'IN', out:'OUT', skipped:'Ignored' };
 async function openAttendanceLog(){
   modal({ title:'🕒 Attendance log', ok:'Close', cancel:'', html:
     '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:8px;"><div><label for="alDay">Date</label><input type="date" id="alDay"></div>' +
