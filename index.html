@@ -395,6 +395,7 @@
       <label><input type="checkbox" id="optVoice" /> 🗣 Say name</label>
       <label><input type="checkbox" id="optAuto" /> ▶ Auto-start</label>
       <label title="When you switch to another tab or app, the scanner pops out and floats on top"><input type="checkbox" id="optPip" /> 🪟 Auto-float when I leave this tab</label>
+      <label title="Raise your open hand to the camera and the face scan starts by itself"><input type="checkbox" id="optHand" /> ✋ Hand-raise starts face scan</label>
     </div>
     <div class="dk-cut"><label for="optCut">Auto: check OUT from</label><input type="time" id="optCut" value="16:00" /></div>
     <button type="button" class="btn btn-ghost dk-sw" id="scanSwitch">Switch camera</button>
@@ -1158,9 +1159,9 @@ const hhmm = d => String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinut
 
 /* ---------- saved options ---------- */
 const OPT_KEY = 'qrScanOpts';
-function loadOpts(){ try{ return Object.assign({ sound:true, mirror:true, voice:false, auto:false, pip:false, compact:false, mode:'auto', cut:'16:00' }, JSON.parse(localStorage.getItem(OPT_KEY) || '{}')); }catch(e){ return { sound:true, mirror:true, voice:false, auto:false, pip:false, compact:false, mode:'auto', cut:'16:00' }; } }
-function saveOpts(){ try{ localStorage.setItem(OPT_KEY, JSON.stringify({ sound:$('optSound').checked, mirror:$('optMirror').checked, voice:$('optVoice').checked, auto:$('optAuto').checked, pip:$('optPip').checked, compact:$('scanDock').classList.contains('compact'), mode:scanMode, cut:$('optCut').value || '16:00' })); }catch(e){} }
-(function initOpts(){ const o = loadOpts(); $('optSound').checked = o.sound; $('optMirror').checked = o.mirror; $('optVoice').checked = o.voice; $('optAuto').checked = o.auto; $('optPip').checked = o.pip; $('scanDock').classList.toggle('compact', o.compact);
+function loadOpts(){ try{ return Object.assign({ sound:true, mirror:true, voice:false, auto:false, pip:false, hand:false, compact:false, mode:'auto', cut:'16:00' }, JSON.parse(localStorage.getItem(OPT_KEY) || '{}')); }catch(e){ return { sound:true, mirror:true, voice:false, auto:false, pip:false, hand:false, compact:false, mode:'auto', cut:'16:00' }; } }
+function saveOpts(){ try{ localStorage.setItem(OPT_KEY, JSON.stringify({ sound:$('optSound').checked, mirror:$('optMirror').checked, voice:$('optVoice').checked, auto:$('optAuto').checked, pip:$('optPip').checked, hand:$('optHand').checked, compact:$('scanDock').classList.contains('compact'), mode:scanMode, cut:$('optCut').value || '16:00' })); }catch(e){} }
+(function initOpts(){ const o = loadOpts(); $('optSound').checked = o.sound; $('optMirror').checked = o.mirror; $('optVoice').checked = o.voice; $('optAuto').checked = o.auto; $('optPip').checked = o.pip; $('optHand').checked = !!o.hand; $('scanDock').classList.toggle('compact', o.compact);
   scanMode = ['auto','in','out'].includes(o.mode) ? o.mode : 'auto'; $('optCut').value = o.cut || '16:00';
   $('scanMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === scanMode)); })();
 $('optCut').addEventListener('change', () => { if(!$('optCut').value) $('optCut').value = '16:00'; saveOpts(); lastScan = { code:'', at:0 }; scanSay('', readyText()); });
@@ -1381,7 +1382,7 @@ async function startCamera(){
   try{ await v.play(); }catch(e){}
   $('scanDock').classList.add('live');
   scanSay('', (scanAudio && scanAudio.state === 'running') || !$('optSound').checked ? readyText() : readyText() + '  (🔇 click anywhere on the page once to enable sound)');
-  keepAwake();
+  keepAwake(); handPreload();
   const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently:true });
   stopTicker = makeTicker(() => {
     if(!scanStream || scanBusy || v.readyState < 2 || !v.videoWidth) return;
@@ -1390,7 +1391,7 @@ async function startCamera(){
     cx.drawImage(v, 0, 0, cv.width, cv.height);
     const img = cx.getImageData(0, 0, cv.width, cv.height);
     const hit = jsQR(img.data, img.width, img.height, { inversionAttempts:'dontInvert' });
-    if(hit && hit.data) handleScan(hit.data.trim());
+    if(hit && hit.data) handleScan(hit.data.trim()); else handTick(v);
   }, 150);
 }
 function stopCamera(){
@@ -1535,6 +1536,56 @@ $('mainFaceBtn').addEventListener('click', async () => {
 });
 $('mainLogClear').addEventListener('click', () => { scanLog.length = 0; renderLogs(); });
 renderLogs();
+
+/* ---------- hand-raise -> automatic face scan ----------
+   Tick the "Hand-raise starts face scan" option in the scanner. While the camera is running, an open palm held
+   up to the camera for ~0.7 s starts the same face scan as the "Scan face" button (QR keeps working as normal).
+   MediaPipe's gesture model downloads only the first time the option is switched on. After a scan the hand must be
+   lowered before it can trigger again, so one raised hand never scans twice. */
+const HAND_VER   = '0.10.14';
+const HAND_LIB   = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + HAND_VER + '/vision_bundle.mjs';
+const HAND_WASM  = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + HAND_VER + '/wasm';
+const HAND_MODEL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task';
+const HAND_HOLD = 3;          // open-palm checks in a row (checks run ~4x per second)
+const HAND_LOWER = 4;         // checks without a palm before the next raise counts
+let handPromise = null, handRec = null, handBusy = false, handStreak = 0, handIdle = HAND_LOWER, handNextAt = 0, handRetryAt = 0;
+
+function loadHand(){
+  if(handPromise) return handPromise;
+  handPromise = (async () => {
+    const mod = await import(HAND_LIB);
+    const vision = await mod.FilesetResolver.forVisionTasks(HAND_WASM);
+    const make = delegate => mod.GestureRecognizer.createFromOptions(vision, { baseOptions:{ modelAssetPath:HAND_MODEL, delegate }, runningMode:'VIDEO', numHands:1 });
+    try{ handRec = await make('GPU'); }catch(e){ handRec = await make('CPU'); }
+  })().catch(e => { handPromise = null; handRetryAt = Date.now() + 30000; scanSay('err', '✋ Hand detection could not load - check the internet connection.'); throw e; });
+  return handPromise;
+}
+function handPreload(){
+  if(!$('optHand').checked) return;
+  loadHand().then(() => { if(scanWanted) scanSay('', '✋ Raise your open hand to start the face scan'); }).catch(() => {});
+  loadFaceLib().catch(() => {});          // warm up the face models too, so the first scan is quick
+}
+function handTick(v){
+  const ck = $('optHand');
+  if(!ck || !ck.checked || handBusy || faceScanning || scanBusy) return;
+  const now = Date.now(); if(now < handNextAt) return; handNextAt = now + 250;
+  if(!handRec){ if(now >= handRetryAt) loadHand().catch(() => {}); return; }
+  handBusy = true;
+  try{
+    const res = handRec.recognizeForVideo(v, performance.now());
+    const g = res.gestures && res.gestures[0] && res.gestures[0][0];
+    const open = !!g && g.categoryName === 'Open_Palm' && g.score >= 0.6;
+    if(!open){ handStreak = 0; handIdle++; return; }
+    if(handIdle < HAND_LOWER){ return; }  // same hand still up from the last scan
+    if(++handStreak >= HAND_HOLD){
+      handStreak = 0; handIdle = 0;
+      scanSay('', '✋ Hand seen - look at the camera…');
+      scanFace();
+    }
+  }catch(e){}
+  finally{ handBusy = false; }
+}
+$('optHand').addEventListener('change', () => { saveOpts(); handStreak = 0; if($('optHand').checked) handPreload(); else if(scanWanted) scanSay('', readyText()); });
 
 /* ---------- face enrolment (admin) ---------- */
 async function openFaceEnroll(){
