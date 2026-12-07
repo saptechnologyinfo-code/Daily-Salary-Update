@@ -242,6 +242,26 @@
   #scanDock .dk-opts{display:flex;flex-wrap:wrap;gap:4px 12px;margin:8px 0 4px;}
   #scanDock .dk-opts label{display:flex;align-items:center;gap:4px;text-transform:none;font-size:.74rem;font-weight:600;color:var(--text);margin:0;cursor:pointer;}
   #scanDock .dk-opts input{width:auto;padding:0;}
+  .cal-bar{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px;}
+  .cal-bar select,.cal-bar input{width:auto;min-width:0;}
+  .cal-sum{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px;font-size:.78rem;font-weight:700;}
+  .cal-sum span{padding:3px 10px;border-radius:999px;border:1px solid var(--border);}
+  .cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;}
+  .cal-dow{text-align:center;font-size:.7rem;font-weight:700;color:var(--muted);padding:2px 0;}
+  .cal-day{min-height:78px;border:1px solid var(--border);border-left-width:4px;border-radius:8px;padding:4px 5px;font-size:.7rem;line-height:1.25;cursor:pointer;overflow:hidden;background:transparent;color:var(--text);}
+  .cal-day.blank{border:none;background:none;cursor:default;}
+  .cal-day .dn{font-weight:800;font-size:.78rem;display:flex;justify-content:space-between;gap:4px;}
+  .cal-day .st{font-weight:700;font-size:.66rem;text-transform:uppercase;letter-spacing:.02em;}
+  .cal-day .tm{color:var(--text);opacity:.9;}
+  .cal-day.today .dn b{background:var(--primary);color:#fff;border-radius:999px;padding:0 6px;}
+  .cal-day.future{opacity:.45;}
+  .cal-present,.cal-lg-present{background:rgba(5,150,105,.20);border-left-color:var(--success);}
+  .cal-half,.cal-lg-half{background:rgba(217,119,6,.22);border-left-color:var(--warn);}
+  .cal-absent,.cal-lg-absent{background:rgba(220,38,38,.20);border-left-color:var(--danger);}
+  .cal-leave,.cal-lg-leave{background:rgba(124,58,237,.20);border-left-color:#7c3aed;}
+  .cal-none{border-left-color:var(--border);}
+  .cal-sum .cal-lg-present,.cal-sum .cal-lg-half,.cal-sum .cal-lg-absent,.cal-sum .cal-lg-leave{border-left-width:1px;}
+  @media(max-width:560px){ .cal-day{min-height:62px;font-size:.62rem;padding:3px;} .cal-day .st{font-size:.58rem;} }
   #scanDock .dk-voice{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:4px 0 6px;font-size:.74rem;}
   #scanDock .dk-voice label{display:flex;align-items:center;gap:4px;text-transform:none;font-size:.74rem;font-weight:600;color:var(--text);margin:0;}
   #scanDock .dk-voice select{width:auto;max-width:170px;padding:3px 6px;font-size:.74rem;}
@@ -323,6 +343,7 @@
         <button class="btn btn-ghost" id="rateBtn" title="Set each technician's daily salary and transport, with different amounts for different weekdays. Filled in automatically on check-in.">💰 Salary settings</button>
         <button class="btn btn-ghost" id="qrCardsBtn" title="Create printable QR attendance cards">🪪 QR cards</button>
         <button class="btn btn-ghost" id="faceEnrollBtn" title="Optional: register faces so people can check in by face">🙂 Face enroll</button>
+        <button class="btn btn-ghost" id="calBtn" title="Month calendar for one technician: present / half day / absent / leave in colour, with in and out times">📅 Calendar view</button>
         <button class="btn btn-ghost" id="attLogBtn" title="See how and when each in-time was marked: fingerprint, face or QR">🕒 Attendance log</button>
       </div>
     </div>
@@ -1744,6 +1765,72 @@ async function handleScan(data, src){
   scanProgress();
   setTimeout(() => { if(scanWanted && lastScan.code === data) scanSay('', readyText()); }, 3500);
 }
+
+/* ---------- calendar view: one technician, one month, coloured by attendance ---------- */
+const CAL_CLASS = { present:'cal-present', half_day:'cal-half', absent:'cal-absent', leave:'cal-leave' };
+const CAL_LEGEND = { present:'cal-lg-present', half_day:'cal-lg-half', absent:'cal-lg-absent', leave:'cal-lg-leave' };
+let calLastTech = null;
+async function openCalendar(){
+  if(!techs.length){ toast('No technicians loaded yet.'); return; }
+  if(calLastTech == null || !techs.some(t => String(t.id) === String(calLastTech))) calLastTech = techs[0].id;
+  modal({ title:'📅 Attendance calendar', ok:'Close', cancel:'', html:
+    '<div class="cal-bar"><div><label for="calTech">Technician</label><select id="calTech">' +
+      techs.map(t => '<option value="' + esc(t.id) + '"' + (String(t.id) === String(calLastTech) ? ' selected' : '') + '>' + esc(t.name) + '</option>').join('') + '</select></div>' +
+    '<button type="button" class="btn btn-ghost" id="calPrev" title="Previous month">&larr;</button>' +
+    '<div><label for="calMonth">Month</label><input type="month" id="calMonth"></div>' +
+    '<button type="button" class="btn btn-ghost" id="calNext" title="Next month">&rarr;</button>' +
+    '<button type="button" class="btn btn-ghost" id="calThis">This month</button></div>' +
+    '<div class="cal-sum" id="calSum"></div><div id="calBody">Loading…</div>' +
+    '<div style="margin-top:8px;font-size:.72rem;color:var(--muted);">Click a day to open it on the main page. A day with no colour has no saved entry.</div>' });
+  $('calTech').closest('.modal').style.maxWidth = '860px';
+  const today = ymd(new Date());
+  $('calMonth').value = currentDay.slice(0, 7);
+  let token = 0;
+  const load = async () => {
+    const box = $('calBody'); if(!box) return;
+    const my = ++token, ym = $('calMonth').value || today.slice(0, 7);
+    const [Y, M] = ym.split('-').map(Number), last = new Date(Y, M, 0).getDate();
+    const t = techs.find(x => String(x.id) === $('calTech').value); if(!t) return;
+    calLastTech = t.id;
+    box.textContent = 'Loading…';
+    let rows;
+    try{ rows = await gsRun('listSalaryEntries', t.id, ym + '-01', ym + '-' + String(last).padStart(2, '0')); }
+    catch(err){ if(my === token) box.textContent = 'Could not load: ' + (err.message || err); return; }
+    if(my !== token || !$('calBody')) return;
+    const byDay = {}; (rows || []).forEach(r => { byDay[String(r.entry_date).slice(0, 10)] = r; });
+    const cnt = { present:0, half_day:0, absent:0, leave:0 }; let mins = 0;
+    const lead = new Date(Y, M - 1, 1).getDay();
+    let cells = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => '<div class="cal-dow">' + d + '</div>').join('') + '<div class="cal-day blank"></div>'.repeat(lead);
+    for(let d = 1; d <= last; d++){
+      const key = ym + '-' + String(d).padStart(2, '0'), e = byDay[key];
+      if(e && cnt[e.attendance] != null) cnt[e.attendance]++;
+      const tin = e && e.time_in ? String(e.time_in).slice(0, 5) : '', tout = e && e.time_out ? String(e.time_out).slice(0, 5) : '';
+      const hm = hoursMin(tin, tout); if(hm != null) mins += hm;
+      cells += '<div class="cal-day ' + (e && CAL_CLASS[e.attendance] ? CAL_CLASS[e.attendance] : 'cal-none') + (key === today ? ' today' : '') + (key > today ? ' future' : '') + '" data-d="' + key + '" title="' + esc(niceDate(key) + (e ? ' — ' + (ATT[e.attendance] || '') : '')) + '">' +
+        '<div class="dn"><b>' + d + '</b></div>' +
+        (e ? '<div class="st">' + esc(ATT[e.attendance] || e.attendance || '') + '</div>' +
+             (tin || tout ? '<div class="tm">In ' + esc(tin || '—') + '</div><div class="tm">Out ' + esc(tout || '—') + '</div>' : '') +
+             (hm != null ? '<div class="tm" style="opacity:.7">' + esc(hoursTxt(hm)) + '</div>' : '') : '') +
+        '</div>';
+    }
+    $('calSum').innerHTML = Object.keys(cnt).map(k => '<span class="' + CAL_LEGEND[k] + '">' + esc(ATT[k]) + ': ' + cnt[k] + '</span>').join('') +
+      (mins ? '<span>Total hours: ' + esc(hoursTxt(mins)) + '</span>' : '');
+    box.innerHTML = '<div class="cal-grid">' + cells + '</div>';
+  };
+  const shift = n => { const [Y, M] = ($('calMonth').value || today.slice(0, 7)).split('-').map(Number); const d = new Date(Y, M - 1 + n, 1); $('calMonth').value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); load(); };
+  $('calTech').addEventListener('change', load);
+  $('calMonth').addEventListener('change', load);
+  $('calPrev').addEventListener('click', () => shift(-1));
+  $('calNext').addEventListener('click', () => shift(1));
+  $('calThis').addEventListener('click', () => { $('calMonth').value = today.slice(0, 7); load(); });
+  $('calBody').addEventListener('click', ev => {
+    const c = ev.target.closest('.cal-day[data-d]'); if(!c) return;
+    const d = c.dataset.d, ok = document.querySelector('.overlay [data-r="1"]'); if(ok) ok.click();
+    goToDay(d);
+  });
+  load();
+}
+$('calBtn').addEventListener('click', openCalendar);
 
 /* ---------- attendance log: who was marked, when, and by which method ---------- */
 const AL_METHOD = { fingerprint:'👆 Fingerprint', face:'🙂 Face', qr:'📷 QR', card:'💳 Card' };
