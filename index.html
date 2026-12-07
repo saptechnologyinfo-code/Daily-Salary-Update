@@ -242,6 +242,11 @@
   #scanDock .dk-opts{display:flex;flex-wrap:wrap;gap:4px 12px;margin:8px 0 4px;}
   #scanDock .dk-opts label{display:flex;align-items:center;gap:4px;text-transform:none;font-size:.74rem;font-weight:600;color:var(--text);margin:0;cursor:pointer;}
   #scanDock .dk-opts input{width:auto;padding:0;}
+  #scanDock .dk-voice{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:4px 0 6px;font-size:.74rem;}
+  #scanDock .dk-voice label{display:flex;align-items:center;gap:4px;text-transform:none;font-size:.74rem;font-weight:600;color:var(--text);margin:0;}
+  #scanDock .dk-voice select{width:auto;max-width:170px;padding:3px 6px;font-size:.74rem;}
+  #scanDock .dk-voice .btn{padding:3px 10px;font-size:.74rem;}
+  #scanDock #voiceHint{flex-basis:100%;color:var(--warn);font-weight:600;}
   #scanDock .dk-sw{width:100%;padding:6px;font-size:.75rem;}
   #scanDock #scanLog{max-height:110px;overflow:auto;}
   #scanDock .dk-face{width:100%;margin-top:6px;padding:7px;font-size:.8rem;}
@@ -396,6 +401,13 @@
       <label><input type="checkbox" id="optAuto" /> ▶ Auto-start</label>
       <label title="When you switch to another tab or app, the scanner pops out and floats on top"><input type="checkbox" id="optPip" /> 🪟 Auto-float when I leave this tab</label>
       <label title="Raise your open hand to the camera and the face scan starts by itself"><input type="checkbox" id="optHand" /> ✋ Hand-raise starts face scan</label>
+    </div>
+    <div class="dk-voice">
+      <label title="Language used when 🗣 Say name is on">Voice language <select id="optVLang"><option value="en">English</option><option value="si">සිංහල (Sinhala)</option></select></label>
+      <label>Voice <select id="optVName"><option value="">Auto</option></select></label>
+      <label>Speed <select id="optVRate"><option value="0.8">Slow</option><option value="0.9">Relaxed</option><option value="1">Normal</option><option value="1.15">Fast</option></select></label>
+      <button type="button" class="btn btn-ghost" id="voiceTest">▶ Test</button>
+      <div id="voiceHint"></div>
     </div>
     <div class="dk-cut"><label for="optCut">Auto: check OUT from</label><input type="time" id="optCut" value="16:00" /></div>
     <button type="button" class="btn btn-ghost dk-sw" id="scanSwitch">Switch camera</button>
@@ -1160,8 +1172,9 @@ const hhmm = d => String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinut
 /* ---------- saved options ---------- */
 const OPT_KEY = 'qrScanOpts';
 function loadOpts(){ try{ return Object.assign({ sound:true, mirror:true, voice:false, auto:false, pip:false, hand:false, compact:false, mode:'auto', cut:'16:00' }, JSON.parse(localStorage.getItem(OPT_KEY) || '{}')); }catch(e){ return { sound:true, mirror:true, voice:false, auto:false, pip:false, hand:false, compact:false, mode:'auto', cut:'16:00' }; } }
-function saveOpts(){ try{ localStorage.setItem(OPT_KEY, JSON.stringify({ sound:$('optSound').checked, mirror:$('optMirror').checked, voice:$('optVoice').checked, auto:$('optAuto').checked, pip:$('optPip').checked, hand:$('optHand').checked, compact:$('scanDock').classList.contains('compact'), mode:scanMode, cut:$('optCut').value || '16:00' })); }catch(e){} }
-(function initOpts(){ const o = loadOpts(); $('optSound').checked = o.sound; $('optMirror').checked = o.mirror; $('optVoice').checked = o.voice; $('optAuto').checked = o.auto; $('optPip').checked = o.pip; $('optHand').checked = !!o.hand; $('scanDock').classList.toggle('compact', o.compact);
+function saveOpts(){ try{ localStorage.setItem(OPT_KEY, JSON.stringify({ sound:$('optSound').checked, mirror:$('optMirror').checked, voice:$('optVoice').checked, auto:$('optAuto').checked, pip:$('optPip').checked, hand:$('optHand').checked, vlang:voicePref.lang, vname:voicePref.name, vrate:voicePref.rate, compact:$('scanDock').classList.contains('compact'), mode:scanMode, cut:$('optCut').value || '16:00' })); }catch(e){} }
+let voicePref = { lang:'en', name:'', rate:'1' };
+(function initOpts(){ const o = loadOpts(); voicePref = { lang:o.vlang === 'si' ? 'si' : 'en', name:o.vname || '', rate:o.vrate || '1' }; $('optVLang').value = voicePref.lang; $('optVRate').value = voicePref.rate; $('optSound').checked = o.sound; $('optMirror').checked = o.mirror; $('optVoice').checked = o.voice; $('optAuto').checked = o.auto; $('optPip').checked = o.pip; $('optHand').checked = !!o.hand; $('scanDock').classList.toggle('compact', o.compact);
   scanMode = ['auto','in','out'].includes(o.mode) ? o.mode : 'auto'; $('optCut').value = o.cut || '16:00';
   $('scanMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === scanMode)); })();
 $('optCut').addEventListener('change', () => { if(!$('optCut').value) $('optCut').value = '16:00'; saveOpts(); lastScan = { code:'', at:0 }; scanSay('', readyText()); });
@@ -1188,10 +1201,42 @@ function playTone(kind){
     else { tone(180, 0, .35, 'square', .2); }                                       // low buzz   = problem
   }catch(e){}
 }
-function speak(text){
-  if(!$('optVoice').checked || !text || !window.speechSynthesis) return;
-  try{ speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }catch(e){}
+/* spoken phrases: the technician's name stays as written, the rest can be spoken in Sinhala */
+const SI_PHRASES = [
+  [', already checked in',  ', දැනටමත් පැමිණීම සටහන් කර ඇත'],
+  [', already checked out', ', දැනටමත් පිටවීම සටහන් කර ඇත'],
+  [', checked in',          ', පැමිණීම සටහන් කළා'],
+  [', checked out',         ', පිටවීම සටහන් කළා'],
+  [', saved offline',       ', ඔෆ්ලයින් සුරැකුවා']
+];
+const voiceList = lang => window.speechSynthesis ? speechSynthesis.getVoices().filter(v => (v.lang || '').toLowerCase().replace('_', '-').startsWith(lang)) : [];
+function speak(text, force){
+  if((!force && !$('optVoice').checked) || !text || !window.speechSynthesis) return;
+  try{
+    const lang = voicePref.lang;
+    if(lang === 'si') for(const [en, si] of SI_PHRASES){ if(text.endsWith(en)){ text = text.slice(0, -en.length) + si; break; } }
+    const vs = voiceList(lang), v = vs.find(x => x.name === voicePref.name) || vs[0] || null;
+    const u = new SpeechSynthesisUtterance(text);
+    if(v){ u.voice = v; u.lang = v.lang; } else u.lang = lang === 'si' ? 'si-LK' : 'en-US';
+    u.rate = Number(voicePref.rate) || 1;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  }catch(e){}
 }
+function populateVoices(){
+  const sel = $('optVName'); if(!sel || !window.speechSynthesis) return;
+  const vs = voiceList(voicePref.lang);
+  sel.innerHTML = '<option value="">Auto</option>' + vs.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.lang)})</option>`).join('');
+  sel.value = vs.some(v => v.name === voicePref.name) ? voicePref.name : '';
+  const h = $('voiceHint');
+  if(h) h.textContent = vs.length || !speechSynthesis.getVoices().length ? '' :
+    voicePref.lang === 'si' ? '⚠ No Sinhala voice is installed on this device. Add one in the device Text-to-speech / language settings, then reopen this page.' : '';
+}
+if(window.speechSynthesis){ speechSynthesis.addEventListener && speechSynthesis.addEventListener('voiceschanged', populateVoices); }
+populateVoices();
+$('optVLang').addEventListener('change', () => { voicePref.lang = $('optVLang').value; voicePref.name = ''; populateVoices(); saveOpts(); speak(voicePref.lang === 'si' ? 'Kamal, checked in' : 'Kamal, checked in', true); });
+$('optVName').addEventListener('change', () => { voicePref.name = $('optVName').value; saveOpts(); speak('Kamal, checked in', true); });
+$('optVRate').addEventListener('change', () => { voicePref.rate = $('optVRate').value; saveOpts(); speak('Kamal, checked in', true); });
+$('voiceTest').addEventListener('click', () => speak('Kamal, checked in', true));
 function flashTitle(text){
   if(!document.hidden) return;                      // only useful when the tab is in the background
   document.title = text; clearTimeout(titleTimer); titleTimer = setTimeout(() => { document.title = ORIG_TITLE; }, 6000);
