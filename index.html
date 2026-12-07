@@ -1758,7 +1758,7 @@ async function markFromQr(data, opts){
     trDue   = e && num(e.transport_due) > 0 ? num(e.transport_due) : dT;
     const member = etfSet.has(t.id) || (e && num(e.etf_deduction) > 0);
     etf     = e && num(e.etf_deduction) > 0 ? num(e.etf_deduction) : (member && rate ? +(salDue * rate / 100).toFixed(2) : 0);
-    msg     = '✔ ' + t.name + ' — IN ' + time + (salDue ? ' · ' + rs(salDue) : ' (no salary set — use 💰 Salary settings)');
+    msg     = '✔ ' + t.name + ' — IN ' + time + (salDue ? '' : ' (no salary set — use 💰 Salary settings)');
     say     = t.name + ', checked in';
   }else{
     if(!e || !e.time_in) throw new Error(t.name + ' has no check-in today — choose IN mode to mark them manually.');
