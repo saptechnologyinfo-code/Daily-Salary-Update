@@ -243,7 +243,7 @@
   #scanDock .dk-opts label{display:flex;align-items:center;gap:4px;text-transform:none;font-size:.74rem;font-weight:600;color:var(--text);margin:0;cursor:pointer;}
   #scanDock .dk-opts input{width:auto;padding:0;}
   .cal-hero{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;margin-bottom:12px;border-radius:14px;background:linear-gradient(135deg,var(--primary),#7c3aed);color:#fff;}
-  .cal-av{width:46px;height:46px;border-radius:50%;background:rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:1.2rem;flex:none;border:2px solid rgba(255,255,255,.55);}
+  .cal-av{width:62px;height:62px;border-radius:50%;background:rgba(255,255,255,.22) center top/cover no-repeat;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:1.2rem;flex:none;border:2px solid rgba(255,255,255,.55);}
   .cal-hero .ct{flex:1;min-width:140px;}
   .cal-hero .ct b{display:block;font-size:1.05rem;line-height:1.2;}
   .cal-hero .ct span{font-size:.8rem;opacity:.9;}
@@ -1899,6 +1899,8 @@ async function handleScan(data, src){
 const CAL_CLASS = { present:'cal-present', half_day:'cal-half', absent:'cal-absent', leave:'cal-leave' };
 const CAL_LEGEND = { present:'cal-lg-present', half_day:'cal-lg-half', absent:'cal-lg-absent', leave:'cal-lg-leave' };
 let calLastTech = null;
+const calPhotoCache = {};
+const calPhoto = path => !path ? Promise.resolve(null) : (calPhotoCache[path] = calPhotoCache[path] || gsRun('getFileDataUrl', path).then(u => u || null).catch(() => null));
 async function openCalendar(){
   if(!techs.length){ toast('No technicians loaded yet.'); return; }
   if(calLastTech == null || !techs.some(t => String(t.id) === String(calLastTech))) calLastTech = techs[0].id;
@@ -1946,9 +1948,10 @@ async function openCalendar(){
     const tiles = { present:'cal-present', half_day:'cal-half', absent:'cal-absent', leave:'cal-leave' };
     $('calSum').innerHTML = Object.keys(cnt).map(k => '<div class="cal-stat ' + tiles[k] + '"><b>' + cnt[k] + '</b><span>' + esc(ATT[k]) + '</span></div>').join('') +
       '<div class="cal-stat cal-hrs"><b>' + (mins ? esc(hoursTxt(mins)) : '—') + '</b><span>Total hours</span></div>';
-    $('calAv').textContent = (t.name || '?').trim().charAt(0).toUpperCase();
+    const av = $('calAv'); av.textContent = (t.name || '?').trim().charAt(0).toUpperCase(); av.style.backgroundImage = '';
+    if(t.photo_path) calPhoto(t.photo_path).then(u => { const a = $('calAv'); if(u && a && my === token){ a.textContent = ''; a.style.backgroundImage = 'url("' + u + '")'; } });
     $('calTitle').textContent = t.name;
-    $('calSub').textContent = new Date(Y, M - 1, 1).toLocaleDateString([], { month:'long', year:'numeric' });
+    $('calSub').textContent = [String(t.designation || '').trim(), String(t.employee_no || '').trim(), new Date(Y, M - 1, 1).toLocaleDateString([], { month:'long', year:'numeric' })].filter(Boolean).join(' · ');
     box.innerHTML = '<div class="cal-grid">' + cells + '</div>';
   };
   const shift = n => { const [Y, M] = ($('calMonth').value || today.slice(0, 7)).split('-').map(Number); const d = new Date(Y, M - 1 + n, 1); $('calMonth').value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); load(); };
