@@ -296,6 +296,18 @@
   #scanDock.inpip .vwrap{aspect-ratio:4/3;}
   #scanDock #dkPip.on{background:var(--primary);color:#fff;border-color:var(--primary);}
   #scanDock.live .dk-head b::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--danger);margin-right:6px;animation:pulse 1.4s infinite;}
+  /* ===== weekly 7th-day bonus ===== */
+  .badge-special{font-size:.66rem;font-weight:800;padding:3px 8px;border-radius:20px;background:linear-gradient(135deg,#f59e0b,#ef4444);color:#fff;white-space:nowrap;}
+  .tc.special{border-left-color:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.45),var(--shadow);}
+  .sp-star{color:#f59e0b;font-weight:800;} .dd tr.special td{background:rgba(245,158,11,.14);font-weight:800;}
+  .dd-pill.special{background:linear-gradient(135deg,#f59e0b,#ef4444);color:#fff;}
+  .wbbox{font-size:.8rem;font-weight:700;border-radius:10px;padding:7px 10px;margin:8px 0;border:1px dashed var(--border);background:var(--input);}
+  .wbbox.ok{color:var(--success);border-color:var(--success);} .wbbox.no{color:var(--muted);font-weight:500;}
+  .rt-wb{background:var(--input);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:8px 0;}
+  .rt-wb > label{display:flex;align-items:center;gap:8px;font-weight:800;font-size:.85rem;}
+  .rt-wb .wbfields{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 4px;}
+  .rt-wb .wbfields input,.rt-wb .wbfields select{width:100%;box-sizing:border-box;}
+  .rt-wb.off .wbfields{opacity:.45;pointer-events:none;}
   /* ===== salary settings modal ===== */
   .rt-modal{max-width:640px !important;}
   .rt-grid{display:grid;grid-template-columns:110px 1fr 1fr;gap:6px 8px;align-items:center;margin:6px 0;}
@@ -714,6 +726,45 @@ function rateFor(id, day){
   const s = pick('sal', Number($('defSal').value) || 0), t = pick('tr', Number($('defTr').value) || 0);
   return { sal:s.v, tr:t.v, custom: !(s.src === 'default' && t.src === 'default') };
 }
+/* =====================================================================
+ * Weekly 7th-day bonus (selected technicians only, set in 💰 Salary settings)
+ * If the technician worked the other 6 days of the week (the 6 days before the bonus day, default Sunday),
+ * the bonus day carries an EXTRA salary amount - whether they work that day or are absent. If they do work
+ * that day they also get their normal salary. The bonus is added to "Salary earned" of that day's entry.
+ * ===================================================================== */
+const WB_COUNT_HALF_DAY = false;     // true = a half day also counts as a worked day
+let wbPrev = {};                     // technician id -> days worked in the 6 days before currentDay
+function addDays(day, n){ const d = new Date(day + 'T00:00:00'); d.setDate(d.getDate() + n); return ymd(d); }
+function wbCfg(id){ const w = (loadRates()[String(id)] || {}).wb; return (w && w.on) ? { day: Number(w.day) || 0, amt: numOrNull(w.amt) } : null; }
+function wbCountWorked(rows, id){
+  const days = new Set();
+  (rows || []).forEach(e => { if(String(e.technician_id) !== String(id)) return;
+    if(e.attendance === 'present' || (WB_COUNT_HALF_DAY && e.attendance === 'half_day')) days.add(String(e.entry_date).slice(0, 10)); });
+  return days.size;
+}
+function wbFor(id, day, worked){
+  const c = wbCfg(id); if(!c) return null;
+  if(new Date(day + 'T00:00:00').getDay() !== c.day) return null;
+  const amt = c.amt !== null ? c.amt : rateFor(id, day).sal;          // empty amount = that day's normal daily salary
+  const w = worked == null ? (wbPrev[String(id)] || 0) : worked;
+  return { amt, worked:w, ok: w >= 6 && amt > 0 };
+}
+async function wbWorkedFresh(id, day){ return wbCountWorked(await gsRun('listSalaryEntries', id, addDays(day, -6), addDays(day, -1)), id); }
+/* The special bonus is marked in the entry's note as "⭐ SPECIAL BONUS <amount>", so it shows everywhere the note is shown. */
+const SPECIAL_RE = /⭐ SPECIAL BONUS (\d+(?:\.\d+)?)/;
+function specialOf(note){ const m = SPECIAL_RE.exec(String(note || '')); return m ? Number(m[1]) : 0; }
+function withSpecial(note, amt){ const n = String(note || '').replace(/\s*·?\s*⭐ SPECIAL BONUS \d+(?:\.\d+)?\s*·?\s*/, ' ').trim(); return '⭐ SPECIAL BONUS ' + amt + (n ? ' · ' + n : ''); }
+function refreshSpecial(card){
+  const a = specialOf((card.querySelector('[data-f="note"]') || {}).value), head = card.querySelector('.tc-head > span'); if(!head) return;
+  card.classList.toggle('special', !!a);
+  let b = head.querySelector('.badge-special');
+  if(a){ if(!b){ b = document.createElement('span'); b.className = 'badge-special'; head.insertBefore(b, head.firstChild); } b.textContent = '⭐ SPECIAL ' + rs(a); } else if(b) b.remove();
+}
+function wbBoxHtml(id){
+  const w = wbFor(id, currentDay); if(!w) return '';
+  return w.ok ? `<div class="wbbox ok">⭐ SPECIAL 7th-day bonus ${rs(w.amt)} — worked all 6 days. It is added to Salary earned, whether Present or Absent.</div>`
+              : `<div class="wbbox no">🎁 7th-day bonus not earned — worked ${w.worked} of 6 days${w.amt > 0 ? '' : ' (no bonus amount: set a salary or bonus amount)'}.</div>`;
+}
 const RT_DAYS = [[1,'Monday'],[2,'Tuesday'],[3,'Wednesday'],[4,'Thursday'],[5,'Friday'],[6,'Saturday'],[0,'Sunday']];
 function cleanRates(w){
   const out = {};
@@ -722,6 +773,7 @@ function cleanRates(w){
     ['sal','tr'].forEach(k => { const v = numOrNull(r[k]); if(v !== null && v >= 0) c[k] = v; });
     Object.keys(r.d || {}).forEach(wd => { const e = {}; ['sal','tr'].forEach(k => { const v = numOrNull(r.d[wd][k]); if(v !== null && v >= 0) e[k] = v; }); if(Object.keys(e).length) d[wd] = e; });
     if(Object.keys(d).length) c.d = d;
+    if(r.wb && r.wb.on){ const wd = Number(r.wb.day); c.wb = { on:true, day:(wd >= 0 && wd <= 6) ? wd : 0 }; const a = numOrNull(r.wb.amt); if(a !== null && a >= 0) c.wb.amt = a; }
     if(Object.keys(c).length) out[id] = c;
   });
   return out;
@@ -738,6 +790,10 @@ async function openRateSettings(){
     <div class="rt-base"><div class="rt-grid"><span class="hd">Base amount</span><span class="hd">Daily salary</span><span class="hd">Transport</span>
       <span class="dn">Every day</span><input type="number" min="0" step="0.01" data-k="sal" id="rtBaseSal"><input type="number" min="0" step="0.01" data-k="tr" id="rtBaseTr"></div></div>
     <div class="rt-grid" id="rtDays"><span class="hd">Different on…</span><span class="hd">Daily salary</span><span class="hd">Transport</span></div>
+    <div class="rt-wb" id="rtWb"><label><input type="checkbox" id="rtWbOn"> 🎁 7th-day bonus for this technician</label>
+      <div class="wbfields"><div><label for="rtWbDay">Bonus day</label><select id="rtWbDay">${RT_DAYS.slice().sort((a, b) => (a[0] || 7) - (b[0] || 7)).map(([wd, nm]) => `<option value="${wd}">${nm}</option>`).join('')}</select></div>
+        <div><label for="rtWbAmt">Bonus amount</label><input type="number" id="rtWbAmt" min="0" step="0.01" placeholder="Same as that day's salary"></div></div>
+      <div class="defhint">Only for the technicians you switch this on for. If they work the other 6 days of the week, they get this amount on the bonus day — whether they come to work or are absent. If they do work that day, they also get their normal salary.</div></div>
     <div class="rt-tools"><button type="button" class="btn btn-ghost" id="rtCopyAll">Copy this to all technicians</button><button type="button" class="btn btn-ghost" id="rtClear">Clear this technician</button>
       <button type="button" class="btn btn-ghost" id="rtExport">⬇ Export</button><button type="button" class="btn btn-ghost" id="rtImport">⬆ Import</button><input type="file" id="rtFile" accept="application/json,.json" class="hidden"></div>
     <h3>All technicians (tap a row to edit)</h3>
@@ -752,7 +808,7 @@ async function openRateSettings(){
   const val = v => (v == null || v === '') ? '' : v;
   function drawSum(){
     q('rtSum').innerHTML = techs.map(t => { const id = String(t.id), r = work[id] || {}, n = Object.keys(r.d || {}).length;
-      return `<tr data-id="${esc(id)}" class="${id === cur ? 'sel' : ''}"><td>${esc(t.name)}</td><td>${r.sal != null && r.sal !== '' ? esc(rs(r.sal)) : '—'}</td><td>${r.tr != null && r.tr !== '' ? esc(rs(r.tr)) : '—'}</td><td>${n ? n + ' day' + (n > 1 ? 's' : '') : '—'}</td></tr>`; }).join('');
+      return `<tr data-id="${esc(id)}" class="${id === cur ? 'sel' : ''}"><td>${esc(t.name)}</td><td>${r.sal != null && r.sal !== '' ? esc(rs(r.sal)) : '—'}</td><td>${r.tr != null && r.tr !== '' ? esc(rs(r.tr)) : '—'}</td><td>${n ? n + ' day' + (n > 1 ? 's' : '') : '—'}${r.wb && r.wb.on ? ' · 🎁' : ''}</td></tr>`; }).join('');
   }
   function draw(){
     const r = work[cur] || {}, dS = Number($('defSal').value) || 0, dT = Number($('defTr').value) || 0;
@@ -761,8 +817,12 @@ async function openRateSettings(){
     q('rtBaseSal').placeholder = dS ? 'Default ' + dS : '0.00'; q('rtBaseTr').placeholder = dT ? 'Default ' + dT : '0.00';
     days.querySelectorAll('input').forEach(inp => { const e = (r.d || {})[inp.dataset.wd] || {}; inp.value = val(e[inp.dataset.k]);
       inp.placeholder = String(inp.dataset.k === 'sal' ? (r.sal != null && r.sal !== '' ? r.sal : (dS || 'base')) : (r.tr != null && r.tr !== '' ? r.tr : (dT || 'base'))); });
+    const wb = r.wb || {}; q('rtWbOn').checked = !!wb.on; q('rtWbDay').value = String(wb.day != null ? wb.day : 0); q('rtWbAmt').value = val(wb.amt);
+    q('rtWb').classList.toggle('off', !wb.on);
     drawSum();
   }
+  const wbSet = () => { const r = rec(); r.wb = { on:q('rtWbOn').checked, day:Number(q('rtWbDay').value), amt:q('rtWbAmt').value }; q('rtWb').classList.toggle('off', !r.wb.on); drawSum(); };
+  q('rtWbOn').addEventListener('change', wbSet); q('rtWbDay').addEventListener('change', wbSet); q('rtWbAmt').addEventListener('input', wbSet);
   ov.addEventListener('input', e => {
     const inp = e.target; if(!inp.dataset || !inp.dataset.k) return;
     if(inp.dataset.wd !== undefined){ const r = rec(); r.d = r.d || {}; r.d[inp.dataset.wd] = r.d[inp.dataset.wd] || {}; r.d[inp.dataset.wd][inp.dataset.k] = inp.value; }
@@ -773,8 +833,8 @@ async function openRateSettings(){
   q('rtSum').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if(tr){ cur = tr.dataset.id; draw(); } });
   q('rtClear').addEventListener('click', () => { delete work[cur]; draw(); });
   q('rtCopyAll').addEventListener('click', async () => {
-    if(!(await modal({ title:'Copy to everyone', html:'Copy these amounts (base + weekday amounts) to <b>all ' + techs.length + ' technicians</b>? Their current settings will be replaced.', ok:'Copy to all' }))) return;
-    const src = JSON.parse(JSON.stringify(work[cur] || {})); techs.forEach(t => { work[String(t.id)] = JSON.parse(JSON.stringify(src)); }); draw(); toast('Copied to all technicians - press Save to keep it.');
+    if(!(await modal({ title:'Copy to everyone', html:'Copy these amounts (base + weekday amounts; the 7th-day bonus setting is not copied) to <b>all ' + techs.length + ' technicians</b>? Their current settings will be replaced.', ok:'Copy to all' }))) return;
+    const src = JSON.parse(JSON.stringify(work[cur] || {})); delete src.wb; techs.forEach(t => { const keep = (work[String(t.id)] || {}).wb; work[String(t.id)] = JSON.parse(JSON.stringify(src)); if(keep) work[String(t.id)].wb = keep; }); draw(); toast('Copied to all technicians - press Save to keep it.');
   });
   q('rtExport').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(cleanRates(work), null, 2)], { type:'application/json' }), a = document.createElement('a');
@@ -858,11 +918,14 @@ $('todayBtn').addEventListener('click', () => goToDay(ymd(new Date())));
 async function loadDay(){
   setCards('<div class="empty">Loading…</div>'); $('banner').innerHTML = '';
   try{
-    const [list, etfIds, bal] = await Promise.all([
+    const anyWb = techs.some(t => wbCfg(t.id));
+    const [list, etfIds, bal, prevWeek] = await Promise.all([
       gsRun('listSalaryEntries', null, currentDay, currentDay),
       gsRun('listEtfMembers').catch(() => []),
-      gsRun('listSalaryBalances', currentDay).catch(() => [])
+      gsRun('listSalaryBalances', currentDay).catch(() => []),
+      anyWb ? gsRun('listSalaryEntries', null, addDays(currentDay, -6), addDays(currentDay, -1)).catch(() => []) : Promise.resolve([])
     ]);
+    wbPrev = {}; techs.forEach(t => { wbPrev[String(t.id)] = wbCountWorked(prevWeek, t.id); });
     etfSet = new Set(etfIds);
     bf = {}; bal.forEach(b => { bf[b.id] = { salary: Number(b.salary_arrears), transport: Number(b.transport_arrears) }; });
     existing = {}; list.forEach(e => { existing[e.technician_id] = e; });
@@ -929,7 +992,7 @@ function renderUnpaid(){
     const att = card ? card.dataset.att : (e ? e.attendance : '');
     if(att !== 'present' && att !== 'half_day') return;
     const r = card ? readCard(card) : { timeIn:e.time_in, timeOut:e.time_out, salDue:Number(e.salary_due), salPaid:Number(e.salary_paid) };
-    const row = { id:t.id, name:t.name, half:att === 'half_day', tin:r.timeIn || '', tout:r.timeOut || '', unsaved:!!(card && card.classList.contains('dirty')) };
+    const row = { special:specialOf(card ? r.note : e.note), id:t.id, name:t.name, half:att === 'half_day', tin:r.timeIn || '', tout:r.timeOut || '', unsaved:!!(card && card.classList.contains('dirty')) };
     if(!row.tout){ working.push(row); return; }
     const sal = +(r.salDue - r.salPaid).toFixed(2);
     row.sal = sal > EPS ? sal : 0; row.over = sal < -EPS ? -sal : 0;                       // today's salary arrears only
@@ -945,7 +1008,7 @@ function renderUnpaid(){
     + `<h2 style="margin-top:14px;">Off (out time entered)</h2>`
     + (off.length
       ? `<div class="tot offtot">${off.length} technician${off.length === 1 ? '' : 's'} off</div>`
-        + off.map(r => `<button type="button" class="up" data-id="${r.id}"><b>${esc(r.name)} <span class="offtag">OFF</span></b><span>${r.half ? 'Half day · ' : ''}In ${esc(r.tin || '—')} · Out ${esc(r.tout)}${r.hrs ? ' (' + esc(r.hrs) + ')' : ''}${r.unsaved ? ' · unsaved' : ''}</span>${r.sal ? '<span>Today\'s salary arrears <em>' + rs(r.sal) + '</em></span>' : ''}${r.over ? '<span>Today\'s salary overpaid (advance) <em>' + rs(r.over) + '</em></span>' : ''}</button>`).join('')
+        + off.map(r => `<button type="button" class="up" data-id="${r.id}"><b>${esc(r.name)} <span class="offtag">OFF</span>${r.special ? ' <span class="sp-star">⭐ SPECIAL</span>' : ''}</b><span>${r.half ? 'Half day · ' : ''}In ${esc(r.tin || '—')} · Out ${esc(r.tout)}${r.hrs ? ' (' + esc(r.hrs) + ')' : ''}${r.unsaved ? ' · unsaved' : ''}</span>${r.sal ? '<span>Today\'s salary arrears <em>' + rs(r.sal) + '</em></span>' : ''}${r.over ? '<span>Today\'s salary overpaid (advance) <em>' + rs(r.over) + '</em></span>' : ''}</button>`).join('')
       : '<div class="note" style="margin:0;">Nobody has an out time yet.</div>')
     + `<div class="note">Enter the Out time on a card and the name moves from Working to Off.</div>`;
 }
@@ -972,10 +1035,11 @@ function renderSummary(){
     const hm = hoursMin(e.time_in, e.time_out); if(hm != null) hrsTotal += hm;
     const bits = []; if(e.attendance === 'half_day') bits.push('half day');
     if(e.time_in || e.time_out) bits.push((e.time_in || '?') + '–' + (e.time_out || '?') + (hm != null ? ', ' + hoursTxt(hm) : ''));
+    const spA = specialOf(e.note); if(spA) bits.push('⭐ special ' + rs(spA));
     const suffix = bits.length ? ' <i>(' + bits.join(', ') + ')</i>' : '';
     if(e.attendance === 'present' || e.attendance === 'half_day') groups.work.push(esc(t.name) + suffix);
-    else if(e.attendance === 'absent') groups.absent.push(esc(t.name));
-    else groups.leave.push(esc(t.name));
+    else if(e.attendance === 'absent') groups.absent.push(esc(t.name) + (spA ? ' <i>(⭐ special ' + esc(rs(spA)) + ')</i>' : ''));
+    else groups.leave.push(esc(t.name) + (spA ? ' <i>(⭐ special ' + esc(rs(spA)) + ')</i>' : ''));
   });
   const bfAll = techs.reduce((a, t) => a + Math.max((bf[t.id] || {}).salary || 0, 0) + Math.max((bf[t.id] || {}).transport || 0, 0), 0);
   const advAll = techs.reduce((a, t) => a + Math.max(-((bf[t.id] || {}).salary || 0), 0) + Math.max(-((bf[t.id] || {}).transport || 0), 0), 0);
@@ -998,7 +1062,7 @@ function cardHtml(t){
   const v = k => e ? e[k] : '';
   const att = e ? e.attendance : '';
   const attBtns = Object.keys(ATT).map(a => `<button type="button" data-a="${a}" class="${att === a ? 'on' : ''}">${ATT[a]}</button>`).join('');
-  const old = e ? `<div class="tc-note-old">Already updated: ${ATT[e.attendance]} · salary ${rs(e.salary_paid)} paid of ${rs(e.salary_due)} · transport ${rs(e.transport_paid)} paid of ${rs(e.transport_due)}${timesTxt(e) ? ' · ' + timesTxt(e) : ''}${Number(e.etf_deduction) ? ' · ETF ' + rs(e.etf_deduction) : ''}${(Number(e.arrears_salary_paid) || Number(e.arrears_transport_paid)) ? ' · arrears settled ' + rs(Number(e.arrears_salary_paid) + Number(e.arrears_transport_paid)) : ''}</div>` : '';
+  const old = e ? `<div class="tc-note-old">${specialOf(e.note) ? '<span class="sp-star">⭐ SPECIAL bonus ' + rs(specialOf(e.note)) + '</span> · ' : ''}Already updated: ${ATT[e.attendance]} · salary ${rs(e.salary_paid)} paid of ${rs(e.salary_due)} · transport ${rs(e.transport_paid)} paid of ${rs(e.transport_due)}${timesTxt(e) ? ' · ' + timesTxt(e) : ''}${Number(e.etf_deduction) ? ' · ETF ' + rs(e.etf_deduction) : ''}${(Number(e.arrears_salary_paid) || Number(e.arrears_transport_paid)) ? ' · arrears settled ' + rs(Number(e.arrears_salary_paid) + Number(e.arrears_transport_paid)) : ''}</div>` : '';
   const num = (f, label, val) => `<div><label>${label}</label><input type="number" inputmode="decimal" min="0" step="0.01" data-f="${f}" value="${val === '' || val == null ? '' : Number(val)}" placeholder="0.00" /></div>`;
   const hasTimes = !!(e && (e.time_in || e.time_out));
   const isMember = etfSet.has(t.id) || !!(e && Number(e.etf_deduction) > 0);
@@ -1019,6 +1083,7 @@ function cardHtml(t){
     <div class="tc-head"><b>${esc(t.name)}</b><span style="display:flex;gap:6px;align-items:center;">${isMember ? '<span class="badge-etf" title="Permanent member — ETF deducted">ETF</span>' : ''}<span class="pill ${e ? 'done' : 'none'}">${e ? 'Updated' : 'Not updated'}</span></span></div>
     ${old}
     <div class="att">${attBtns}</div>
+    ${wbBoxHtml(t.id)}
     <div class="timerow">${timeBox('timeIn', 'In time (optional)', e && e.time_in)}${timeBox('timeOut', 'Out time (optional)', e && e.time_out)}</div>
     <div class="hrs">${e && hoursMin(e.time_in, e.time_out) != null ? 'Worked ' + hoursTxt(hoursMin(e.time_in, e.time_out)) : ''}</div>
     <div class="grp"><div class="grp-h"><span>Salary</span><button type="button" class="mini" data-payfull="sal">Paid in full</button></div>
@@ -1037,7 +1102,7 @@ function cardHtml(t){
 function renderCards(){
   $('gridOff').innerHTML = '';
   $('gridWork').innerHTML = techs.length ? techs.map(cardHtml).join('') : '<div class="empty">No active technicians found.</div>';
-  document.querySelectorAll('.tc').forEach(updateCalc);
+  document.querySelectorAll('.tc').forEach(c => { updateCalc(c); refreshSpecial(c); });
   regroup();
 }
 /* Off = Present/Half day with an out time entered. They move to their own section for easy update. */
@@ -1061,7 +1126,7 @@ document.addEventListener('focusout', e => { if(e.target && e.target.matches && 
 document.addEventListener('change', e => { if(e.target && e.target.matches && e.target.matches('input[type="time"]')) setTimeout(() => { regroup(); renderUnpaid(); }, 0); });
 function replaceCard(id){
   const t = techs.find(x => x.id === id), old = document.querySelector(`.tc[data-id="${id}"]`);
-  const tmp = document.createElement('div'); tmp.innerHTML = cardHtml(t); const nc = tmp.firstElementChild; old.replaceWith(nc); updateCalc(nc); regroup();
+  const tmp = document.createElement('div'); tmp.innerHTML = cardHtml(t); const nc = tmp.firstElementChild; old.replaceWith(nc); updateCalc(nc); refreshSpecial(nc); regroup();
 }
 function markDirty(card){
   card.classList.add('dirty');
@@ -1114,7 +1179,8 @@ function validateRow(r){
   if(errs.length) return { errs, warns };
   const b = bf[r.id] || { salary:0, transport:0 };
   if(r.att === 'present' && r.salDue === 0) warns.push({ f:'salDue', msg:'Marked Present but salary earned is 0.' });
-  if((r.att === 'absent' || r.att === 'leave') && (r.salDue > 0 || r.trDue > 0)) warns.push({ f: r.salDue > 0 ? 'salDue' : 'trDue', msg:'Marked ' + ATT[r.att] + ' but an amount is earned.' });
+  const wbv = wbFor(r.id, currentDay), wbAmt = wbv && wbv.ok ? wbv.amt : 0;     // 7th-day bonus may be earned even when absent
+  if((r.att === 'absent' || r.att === 'leave') && (r.salDue > wbAmt + EPS || r.trDue > 0)) warns.push({ f: r.salDue > wbAmt + EPS ? 'salDue' : 'trDue', msg:'Marked ' + ATT[r.att] + ' but an amount is earned.' });
   if(r.salPaid > r.salDue + EPS) warns.push({ f:'salPaid', msg:'Salary paid is ' + rs(r.salPaid - r.salDue) + ' more than earned.' });
   if(r.trPaid > r.trDue + EPS) warns.push({ f:'trPaid', msg:'Transport paid is ' + rs(r.trPaid - r.trDue) + ' more than earned.' });
   if(r.etf > r.salDue + EPS) warns.push({ f:'etf', msg:'ETF deduction is more than the salary earned.' });
@@ -1148,6 +1214,7 @@ $('cards').addEventListener('input', e => {
   delete c.dataset.autoSal;
   if(e.target.dataset.f === 'etf') c.dataset.etfManual = '1';
   if(e.target.dataset.f === 'salDue') autoEtf(c, true);
+  if(e.target.dataset.f === 'note') refreshSpecial(c);
   updateHrs(c); updateCalc(c); markDirty(c);
 });
 $('cards').addEventListener('click', e => {
@@ -1186,16 +1253,19 @@ function setAttendance(card, a){
   const sal = card.querySelector('[data-f="salDue"]'), tr = card.querySelector('[data-f="trDue"]');
   const rt = rateFor(card.dataset.id, currentDay), dS = rt.sal, dT = rt.tr;      // technician / weekday rate, else Defaults
   const free = (el, key) => el.value === '' || Number(el.value) === 0 || el.value === card.dataset[key];
-  if(a === 'absent' || a === 'leave'){ sal.value = 0; tr.value = 0; card.dataset.autoSal = ''; card.dataset.autoTr = '';
+  const wb = wbFor(card.dataset.id, currentDay), bonus = wb && wb.ok ? wb.amt : 0;     // 7th-day bonus: earned on top of salary, or alone when absent
+  const noteEl = card.querySelector('[data-f="note"]');
+  if(bonus && noteEl) noteEl.value = withSpecial(noteEl.value, bonus);      // marks the entry as SPECIAL (shows in every list)
+  if(a === 'absent' || a === 'leave'){ sal.value = bonus; tr.value = 0; card.dataset.autoSal = bonus ? String(bonus) : ''; card.dataset.autoTr = '';
     card.querySelector('[data-f="timeIn"]').value = ''; card.querySelector('[data-f="timeOut"]').value = ''; updateHrs(card);
     const ef = card.querySelector('[data-f="etf"]'); if(ef) ef.value = 0; }
   else{
-    const sv = a === 'half_day' ? +(dS / 2).toFixed(2) : dS;
-    if(dS && free(sal, 'autoSal')){ sal.value = sv; card.dataset.autoSal = String(sv); }
+    const sv = +((a === 'half_day' ? dS / 2 : dS) + bonus).toFixed(2);
+    if((dS || bonus) && free(sal, 'autoSal')){ sal.value = sv; card.dataset.autoSal = String(sv); }
     if(dT && free(tr, 'autoTr')){ tr.value = dT; card.dataset.autoTr = String(dT); }
     autoEtf(card, true);
   }
-  updateCalc(card); markDirty(card);
+  refreshSpecial(card); updateCalc(card); markDirty(card);
 }
 
 /* ---------- search + filter + sort ---------- */
@@ -1999,7 +2069,7 @@ async function openCalendar(){
       const tin = e && e.time_in ? String(e.time_in).slice(0, 5) : '', tout = e && e.time_out ? String(e.time_out).slice(0, 5) : '';
       const hm = hoursMin(tin, tout); if(hm != null) mins += hm;
       cells += '<div class="cal-day ' + (e && CAL_CLASS[e.attendance] ? CAL_CLASS[e.attendance] : 'cal-none') + (col > 4 ? ' we' : '') + (key === today ? ' today' : '') + (key > today ? ' future' : '') + '" data-d="' + key + '" title="' + esc(niceDate(key) + (e ? ' — ' + (ATT[e.attendance] || '') : '')) + '">' +
-        '<div class="dn"><b>' + d + '</b></div>' +
+        '<div class="dn"><b>' + d + '</b>' + (e && specialOf(e.note) ? '<span class="sp-star" title="Special bonus ' + esc(rs(specialOf(e.note))) + '">⭐</span>' : '') + '</div>' +
         (e ? '<span class="st">' + esc(ATT[e.attendance] || e.attendance || '') + '</span>' +
              (tin || tout ? '<div class="tm"><i>IN</i>' + esc(tin || '—') + '</div><div class="tm"><i>OUT</i>' + esc(tout || '—') + '</div>' : '') +
              (hm != null ? '<div class="hr">⏱ ' + esc(hoursTxt(hm)) + '</div>' : '') : '') +
@@ -2039,10 +2109,11 @@ function calDayDetail(t, key, e){
     const sp = pend(e.salary_due, e.salary_paid), tp = pend(e.transport_due, e.transport_paid);
     const arrears = n(e.arrears_salary_paid) + n(e.arrears_transport_paid);
     const paidToday = n(e.salary_paid) + n(e.transport_paid);
-    body = '<div class="dd-head"><span class="dd-pill ' + esc(e.attendance || '') + '">' + esc(ATT[e.attendance] || e.attendance || '') + '</span>' +
+    const spA = specialOf(e.note);
+    body = '<div class="dd-head"><span class="dd-pill ' + esc(e.attendance || '') + '">' + esc(ATT[e.attendance] || e.attendance || '') + '</span>' + (spA ? '<span class="dd-pill special">⭐ SPECIAL</span>' : '') +
       '<span>In <b>' + esc(tin || '—') + '</b> · Out <b>' + esc(tout || '—') + '</b>' + (hm != null ? ' · ⏱ <b>' + esc(hoursTxt(hm)) + '</b>' : '') + '</span></div>' +
       '<table class="dd">' +
-      '<tr class="sec"><td colspan="2">💼 Salary</td></tr>' + row('Earned', rs(e.salary_due)) + row('Paid', rs(e.salary_paid), 'good') + row('Pending', rs(sp), sp > EPS ? 'bad' : '') +
+      '<tr class="sec"><td colspan="2">💼 Salary</td></tr>' + (spA ? '<tr class="special"><td>⭐ Special bonus (7th day)</td><td>' + rs(spA) + '</td></tr>' + row('Normal salary', rs(Math.max(0, n(e.salary_due) - spA))) : '') + row('Earned', rs(e.salary_due)) + row('Paid', rs(e.salary_paid), 'good') + row('Pending', rs(sp), sp > EPS ? 'bad' : '') +
       '<tr class="sec"><td colspan="2">🚌 Transport</td></tr>' + row('Earned', rs(e.transport_due)) + row('Paid', rs(e.transport_paid), 'good') + row('Pending', rs(tp), tp > EPS ? 'bad' : '') +
       '<tr class="sec"><td colspan="2">♻ Arrears settled this day</td></tr>' + row('Salary arrears paid', rs(e.arrears_salary_paid)) + row('Transport arrears paid', rs(e.arrears_transport_paid)) +
       (arrears > EPS && e.arrears_day ? row('For arrears of', esc(niceDate(String(e.arrears_day).slice(0, 10)))) : '') +
@@ -2279,18 +2350,22 @@ async function markFromQr(data, opts){
   const num = v => Number(v) || 0;
   const short = v => v ? String(v).slice(0, 5) : '';
 
-  let att, timeIn, timeOut, salDue, trDue, etf, msg, say;
+  let att, timeIn, timeOut, salDue, trDue, etf, msg, say, qrBonus = 0;
   if(mode === 'in'){
     if(e && e.time_in && (e.attendance === 'present' || e.attendance === 'half_day'))
       return { kind:'dup', who:t, text:t.name + ' — already checked in at ' + short(e.time_in), say:t.name + ', already checked in' };
     const rt = rateFor(t.id, day), dS = rt.sal, dT = rt.tr, rate = Number($('defEtf').value) || 0;   // technician / weekday rate, else Defaults
     att     = (e && e.attendance === 'half_day') ? 'half_day' : 'present';
     timeIn  = time; timeOut = e ? (e.time_out || null) : null;
-    salDue  = e && num(e.salary_due) > 0 ? num(e.salary_due) : (att === 'half_day' ? +(dS / 2).toFixed(2) : dS);
+    let bonus = 0, wbErr = false;                                  // 7th-day bonus (selected technicians)
+    if(wbCfg(t.id)){ try{ const w = wbFor(t.id, day, await wbWorkedFresh(t.id, day)); if(w && w.ok) bonus = w.amt; }catch(err){ wbErr = true; } }
+    qrBonus = bonus;
+    const wasOff = !!(e && (e.attendance === 'absent' || e.attendance === 'leave'));   // an absent day may already hold only the bonus
+    salDue  = e && num(e.salary_due) > 0 && !wasOff ? num(e.salary_due) : +((att === 'half_day' ? dS / 2 : dS) + bonus).toFixed(2);
     trDue   = e && num(e.transport_due) > 0 ? num(e.transport_due) : dT;
     const member = etfSet.has(t.id) || (e && num(e.etf_deduction) > 0);
     etf     = e && num(e.etf_deduction) > 0 ? num(e.etf_deduction) : (member && rate ? +(salDue * rate / 100).toFixed(2) : 0);
-    msg     = '✔ ' + t.name + ' — IN ' + time + (salDue ? '' : ' (no salary set — use 💰 Salary settings)');
+    msg     = '✔ ' + t.name + ' — IN ' + time + (salDue ? '' : ' (no salary set — use 💰 Salary settings)') + (bonus ? ' · includes 7th-day bonus ' + rs(bonus) : '') + (wbErr ? ' · ⚠ could not check the 7th-day bonus' : '');
     say     = t.name + ', checked in';
   }else{
     if(!e || !e.time_in) throw new Error(t.name + ' has no check-in today — choose IN mode to mark them manually.');
@@ -2302,7 +2377,8 @@ async function markFromQr(data, opts){
   }
 
   const salPaid = e ? num(e.salary_paid) : 0, trPaid = e ? num(e.transport_paid) : 0;
-  const note = e ? (e.note || null) : null;
+  let note = e ? (e.note || null) : null;
+  if(qrBonus) note = withSpecial(note, qrBonus);        // mark the entry as SPECIAL
   const asal = e ? num(e.arrears_salary_paid) : 0, atr = e ? num(e.arrears_transport_paid) : 0, aday = e ? (e.arrears_day || null) : null;
   await gsRun('upsertSalaryEntry', t.id, day, att, salDue, trDue, salPaid, trPaid, note, admin.id, timeIn, timeOut, etf, asal, atr, aday);
 
