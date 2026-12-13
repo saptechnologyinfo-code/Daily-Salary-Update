@@ -1732,76 +1732,38 @@ async function openPip(auto){
   if(pipWin && !pipWin.closed){ if(!auto) pipWin.close(); return; }
   if(document.pictureInPictureElement){ if(!auto){ try{ await document.exitPictureInPicture(); }catch(e){} } return; }
 
-  // Video-style floating window: unlike document Picture-in-Picture it has no title bar showing the web address.
-  if(document.pictureInPictureEnabled && v.requestPictureInPicture){
+  if('documentPictureInPicture' in window){
     try{
-      const fv = await floatStart();
-      await fv.requestPictureInPicture();
+      const w = await documentPictureInPicture.requestWindow({ width:330, height:540 });
+      pipWin = w;
+      const st = w.document.createElement('style');
+      st.textContent = Array.from(document.querySelectorAll('style')).map(x => x.textContent).join('\n') + '\n' + PIP_CSS;
+      w.document.head.appendChild(st);
+      w.document.title = 'QR attendance';
+      dock.classList.add('inpip'); dock.classList.remove('compact');
+      w.document.body.appendChild(dock);
+      try{ v.play(); }catch(e){}
+      w.addEventListener('pagehide', () => {            // window closed -> put the scanner back on the page
+        pipWin = null; dock.classList.remove('inpip');
+        document.body.appendChild(dock);
+        try{ v.play(); }catch(e){}
+        pipButton();
+      });
       pipButton();
       return;
-    }catch(e){ floatStop(); if(!auto) toast('Floating window could not start: ' + (e.message || e.name)); return; }
+    }catch(e){ pipWin = null; /* fall through to video PiP */ }
+  }
+  if(document.pictureInPictureEnabled && v.requestPictureInPicture){
+    try{
+      if(v.paused) await v.play();
+      await v.requestPictureInPicture();
+      v.addEventListener('leavepictureinpicture', pipButton, { once:true });
+      pipButton();
+      if(!auto) toast('Camera is floating. Scans still work in any tab - you will hear the beep.');
+      return;
+    }catch(e){ if(!auto) toast('Floating window could not start: ' + (e.message || e.name)); return; }
   }
   if(!auto) toast('This browser does not support a floating window. Use Chrome or Edge.');
-}
-let floatVid = null, floatTick = null;
-function floatDraw(cv){
-  const c = cv.getContext('2d'), v = $('scanVideo'), res = $('scanResult');
-  const W = cv.width, H = 360;
-  c.fillStyle = '#000'; c.fillRect(0, 0, W, cv.height);
-  if(v.videoWidth){                                          // camera, cropped to fill
-    const k = Math.max(W / v.videoWidth, H / v.videoHeight), w = v.videoWidth * k, h = v.videoHeight * k;
-    c.save(); c.beginPath(); c.rect(0, 0, W, H); c.clip();
-    if($('optMirror').checked){ c.translate(W, 0); c.scale(-1, 1); }
-    c.drawImage(v, (W - w) / 2, (H - h) / 2, w, h); c.restore();
-  }
-  floatHand(c, W, H);
-  c.fillStyle = res.classList.contains('ok') ? '#15803d' : res.classList.contains('dup') ? '#b45309' : res.classList.contains('err') ? '#b91c1c' : '#1f2937';
-  c.fillRect(0, H, W, cv.height - H);
-  c.fillStyle = '#fff'; c.font = 'bold 20px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  const lines = [''];                                        // word-wrap the scan result, up to 4 lines
-  res.textContent.trim().split(/\s+/).forEach(word => {
-    const n = lines.length - 1, next = (lines[n] + ' ' + word).trim();
-    if(lines[n] && c.measureText(next).width > W - 24) lines.push(word); else lines[n] = next;
-  });
-  const show = lines.slice(0, 4), mid = H + (cv.height - H) / 2;
-  show.forEach((t, i) => c.fillText(t, W / 2, mid + (i - (show.length - 1) / 2) * 27, W - 16));
-}
-// The hand-raise hint is an HTML overlay on the page, so it is redrawn (and animated) here.
-function floatHand(c, W, H){
-  const h = $('handHint'); if(!h || h.classList.contains('hidden')) return;
-  const state = h.dataset.s, icon = h.querySelector('.hh-hand').textContent, text = h.querySelector('b').textContent;
-  const t = performance.now() / 1000;
-  c.save();
-  c.font = 'bold 19px sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'left';
-  const w = Math.min(W - 20, c.measureText(text).width + 82), x = (W - w) / 2, y = H - 66, ix = x + 30, iy = y + 28;
-  c.fillStyle = state === 'hold' ? 'rgba(5,150,105,.92)' : state === 'scan' ? 'rgba(124,58,237,.92)' : 'rgba(15,23,42,.8)';
-  c.beginPath(); if(c.roundRect) c.roundRect(x, y, w, 56, 28); else c.rect(x, y, w, 56); c.fill();
-  c.fillStyle = '#fff'; c.fillText(text, x + 62, iy, w - 74);
-  const ripple = (t % 1.6) / 1.6;                                      // expanding ring
-  c.strokeStyle = 'rgba(255,255,255,' + (1 - ripple) + ')'; c.lineWidth = 3;
-  c.beginPath(); c.arc(ix, iy, 16 + ripple * 24, 0, Math.PI * 2); c.stroke();
-  c.translate(ix, iy);
-  if(state === 'ready') c.rotate(Math.sin(t * Math.PI * 2.5) * .35);   // waving hand
-  else { const k = 1 + .22 * Math.abs(Math.sin(t * (state === 'hold' ? 7 : 5))); c.scale(k, k); }   // pulsing
-  c.font = '32px sans-serif'; c.textAlign = 'center'; c.fillText(icon, 0, 2);
-  c.restore();
-}
-async function floatStart(){
-  floatStop();
-  const cv = document.createElement('canvas'); cv.width = 480; cv.height = 480;
-  floatDraw(cv);
-  floatVid = document.createElement('video'); floatVid.muted = true; floatVid.playsInline = true;
-  floatVid.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;';
-  document.body.appendChild(floatVid);
-  floatVid.srcObject = cv.captureStream();
-  floatTick = makeTicker(() => floatDraw(cv), 80);          // keeps drawing while this tab is in the background
-  floatVid.addEventListener('leavepictureinpicture', () => { floatStop(); pipButton(); }, { once:true });
-  await floatVid.play();
-  return floatVid;
-}
-function floatStop(){
-  if(floatTick){ floatTick(); floatTick = null; }
-  if(floatVid){ if(floatVid.srcObject) floatVid.srcObject.getTracks().forEach(t => t.stop()); floatVid.remove(); floatVid = null; }
 }
 function closePip(){
   try{ if(pipWin && !pipWin.closed) pipWin.close(); }catch(e){}
