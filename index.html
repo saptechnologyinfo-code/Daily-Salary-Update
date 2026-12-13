@@ -495,6 +495,7 @@
       <button class="btn btn-ghost" id="nextDay" title="Next day">&rarr;</button>
       <button class="btn btn-ghost" id="todayBtn">Today</button>
       <div><label class="tgl" title="Show optional in/out time boxes on every card"><input type="checkbox" id="trackTimes" /> ⏱ Track in/out time</label></div>
+      <div><label class="tgl" title="After 4:00 PM, technicians with no entry for today are saved as Absent. Skipped if nobody has been marked present (holiday)."><input type="checkbox" id="autoAbsentOn" checked /> 🚫 Auto absent after 4 PM</label></div>
       <div class="qrbtns">
         <button class="btn" id="scanBtn" title="Open the webcam and mark attendance by scanning QR cards">📷 Scan QR attendance</button>
         <button class="btn" id="mainFaceBtn" title="Identify the person in front of the camera by face (works even while the scanner is floating in the other display)">🙂 Scan face</button>
@@ -1731,38 +1732,76 @@ async function openPip(auto){
   if(pipWin && !pipWin.closed){ if(!auto) pipWin.close(); return; }
   if(document.pictureInPictureElement){ if(!auto){ try{ await document.exitPictureInPicture(); }catch(e){} } return; }
 
-  if('documentPictureInPicture' in window){
-    try{
-      const w = await documentPictureInPicture.requestWindow({ width:330, height:540 });
-      pipWin = w;
-      const st = w.document.createElement('style');
-      st.textContent = Array.from(document.querySelectorAll('style')).map(x => x.textContent).join('\n') + '\n' + PIP_CSS;
-      w.document.head.appendChild(st);
-      w.document.title = 'QR attendance';
-      dock.classList.add('inpip'); dock.classList.remove('compact');
-      w.document.body.appendChild(dock);
-      try{ v.play(); }catch(e){}
-      w.addEventListener('pagehide', () => {            // window closed -> put the scanner back on the page
-        pipWin = null; dock.classList.remove('inpip');
-        document.body.appendChild(dock);
-        try{ v.play(); }catch(e){}
-        pipButton();
-      });
-      pipButton();
-      return;
-    }catch(e){ pipWin = null; /* fall through to video PiP */ }
-  }
+  // Video-style floating window: unlike document Picture-in-Picture it has no title bar showing the web address.
   if(document.pictureInPictureEnabled && v.requestPictureInPicture){
     try{
-      if(v.paused) await v.play();
-      await v.requestPictureInPicture();
-      v.addEventListener('leavepictureinpicture', pipButton, { once:true });
+      const fv = await floatStart();
+      await fv.requestPictureInPicture();
       pipButton();
-      if(!auto) toast('Camera is floating. Scans still work in any tab - you will hear the beep.');
       return;
-    }catch(e){ if(!auto) toast('Floating window could not start: ' + (e.message || e.name)); return; }
+    }catch(e){ floatStop(); if(!auto) toast('Floating window could not start: ' + (e.message || e.name)); return; }
   }
   if(!auto) toast('This browser does not support a floating window. Use Chrome or Edge.');
+}
+let floatVid = null, floatTick = null;
+function floatDraw(cv){
+  const c = cv.getContext('2d'), v = $('scanVideo'), res = $('scanResult');
+  const W = cv.width, H = 360;
+  c.fillStyle = '#000'; c.fillRect(0, 0, W, cv.height);
+  if(v.videoWidth){                                          // camera, cropped to fill
+    const k = Math.max(W / v.videoWidth, H / v.videoHeight), w = v.videoWidth * k, h = v.videoHeight * k;
+    c.save(); c.beginPath(); c.rect(0, 0, W, H); c.clip();
+    if($('optMirror').checked){ c.translate(W, 0); c.scale(-1, 1); }
+    c.drawImage(v, (W - w) / 2, (H - h) / 2, w, h); c.restore();
+  }
+  floatHand(c, W, H);
+  c.fillStyle = res.classList.contains('ok') ? '#15803d' : res.classList.contains('dup') ? '#b45309' : res.classList.contains('err') ? '#b91c1c' : '#1f2937';
+  c.fillRect(0, H, W, cv.height - H);
+  c.fillStyle = '#fff'; c.font = 'bold 20px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  const lines = [''];                                        // word-wrap the scan result, up to 4 lines
+  res.textContent.trim().split(/\s+/).forEach(word => {
+    const n = lines.length - 1, next = (lines[n] + ' ' + word).trim();
+    if(lines[n] && c.measureText(next).width > W - 24) lines.push(word); else lines[n] = next;
+  });
+  const show = lines.slice(0, 4), mid = H + (cv.height - H) / 2;
+  show.forEach((t, i) => c.fillText(t, W / 2, mid + (i - (show.length - 1) / 2) * 27, W - 16));
+}
+// The hand-raise hint is an HTML overlay on the page, so it is redrawn (and animated) here.
+function floatHand(c, W, H){
+  const h = $('handHint'); if(!h || h.classList.contains('hidden')) return;
+  const state = h.dataset.s, icon = h.querySelector('.hh-hand').textContent, text = h.querySelector('b').textContent;
+  const t = performance.now() / 1000;
+  c.save();
+  c.font = 'bold 19px sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'left';
+  const w = Math.min(W - 20, c.measureText(text).width + 82), x = (W - w) / 2, y = H - 66, ix = x + 30, iy = y + 28;
+  c.fillStyle = state === 'hold' ? 'rgba(5,150,105,.92)' : state === 'scan' ? 'rgba(124,58,237,.92)' : 'rgba(15,23,42,.8)';
+  c.beginPath(); if(c.roundRect) c.roundRect(x, y, w, 56, 28); else c.rect(x, y, w, 56); c.fill();
+  c.fillStyle = '#fff'; c.fillText(text, x + 62, iy, w - 74);
+  const ripple = (t % 1.6) / 1.6;                                      // expanding ring
+  c.strokeStyle = 'rgba(255,255,255,' + (1 - ripple) + ')'; c.lineWidth = 3;
+  c.beginPath(); c.arc(ix, iy, 16 + ripple * 24, 0, Math.PI * 2); c.stroke();
+  c.translate(ix, iy);
+  if(state === 'ready') c.rotate(Math.sin(t * Math.PI * 2.5) * .35);   // waving hand
+  else { const k = 1 + .22 * Math.abs(Math.sin(t * (state === 'hold' ? 7 : 5))); c.scale(k, k); }   // pulsing
+  c.font = '32px sans-serif'; c.textAlign = 'center'; c.fillText(icon, 0, 2);
+  c.restore();
+}
+async function floatStart(){
+  floatStop();
+  const cv = document.createElement('canvas'); cv.width = 480; cv.height = 480;
+  floatDraw(cv);
+  floatVid = document.createElement('video'); floatVid.muted = true; floatVid.playsInline = true;
+  floatVid.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;';
+  document.body.appendChild(floatVid);
+  floatVid.srcObject = cv.captureStream();
+  floatTick = makeTicker(() => floatDraw(cv), 80);          // keeps drawing while this tab is in the background
+  floatVid.addEventListener('leavepictureinpicture', () => { floatStop(); pipButton(); }, { once:true });
+  await floatVid.play();
+  return floatVid;
+}
+function floatStop(){
+  if(floatTick){ floatTick(); floatTick = null; }
+  if(floatVid){ if(floatVid.srcObject) floatVid.srcObject.getTracks().forEach(t => t.stop()); floatVid.remove(); floatVid = null; }
 }
 function closePip(){
   try{ if(pipWin && !pipWin.closed) pipWin.close(); }catch(e){}
@@ -2541,6 +2580,58 @@ $('scanMode').addEventListener('click', e => {
       toast('Office location saved.'); showCode();
     }catch(e){ $('ofcNote').textContent = e.message; }
   });
+})();
+</script>
+<script>
+/* ===== Auto absent: after 4 PM, anyone with no entry today is saved as Absent ===== */
+(function(){
+  const FROM = '16:00', KEY = 'dailySalaryAutoAbsent';
+  const box = $('autoAbsentOn');
+  let busy = false;
+  try{ box.checked = localStorage.getItem(KEY) !== '0'; }catch(e){}
+
+  async function run(){
+    const now = new Date(), day = ymd(now);
+    if(busy || scanBusy || !box.checked || !admin || !techs.length || loadedDay == null || hhmm(now) < FROM) return;
+    busy = true;
+    try{
+      const rows = await gsRun('listSalaryEntries', null, day, day);        // fresh read: never overwrite a saved entry
+      // nobody came to work = holiday / day off: mark nothing
+      if(!rows.some(e => e.attendance === 'present' || e.attendance === 'half_day')) return;
+      const have = new Set(rows.map(e => String(e.technician_id)));
+      let done = 0;
+      for(const t of techs){
+        if(!box.checked) break;
+        if(have.has(String(t.id))) continue;
+        const card = () => currentDay === day ? document.querySelector(`.tc[data-id="${t.id}"]`) : null;
+        if(card() && card().classList.contains('dirty')) continue;          // admin is editing this one
+        let bonus = 0;
+        if(wbCfg(t.id)){
+          try{ const w = wbFor(t.id, day, await wbWorkedFresh(t.id, day)); if(w && w.ok) bonus = w.amt; }
+          catch(e){ continue; }                                             // try again next round
+        }
+        const again = await gsRun('listSalaryEntries', t.id, day, day);     // a scan may have arrived meanwhile
+        if((again || []).some(e => String(e.technician_id) === String(t.id))) continue;
+        const note = bonus ? withSpecial(null, bonus) : null;
+        await gsRun('upsertSalaryEntry', t.id, day, 'absent', bonus, 0, 0, 0, note, admin.id, null, null, 0, 0, 0, null);
+        done++;
+        if(currentDay === day && !(card() && card().classList.contains('dirty'))){
+          existing[t.id] = { technician_id:t.id, entry_date:day, attendance:'absent', salary_due:bonus, transport_due:0, salary_paid:0, transport_paid:0,
+                             note, time_in:null, time_out:null, etf_deduction:0, arrears_salary_paid:0, arrears_transport_paid:0, arrears_day:null };
+          if(card()) replaceCard(t.id);
+        }
+      }
+      if(done){
+        if(currentDay === day){ renderSummary(); renderTicker(); renderUnpaid(); updateDirty(); applyFilter(); }
+        toast(done + ' technician' + (done === 1 ? '' : 's') + ' auto-marked Absent');
+      }
+    }catch(e){ console.warn('Auto absent:', e.message); }                   // retried in a minute
+    finally{ busy = false; }
+  }
+  box.addEventListener('change', () => { try{ localStorage.setItem(KEY, box.checked ? '1' : '0'); }catch(e){} run(); });
+  document.addEventListener('visibilitychange', () => { if(!document.hidden) run(); });
+  setTimeout(run, 8000);
+  setInterval(run, 60000);
 })();
 </script>
 </body>
