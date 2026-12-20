@@ -730,10 +730,12 @@ function rateFor(id, day){
 }
 /* =====================================================================
  * Weekly 7th-day bonus (selected technicians only, set in 💰 Salary settings)
- * The bonus day (default Sunday) is the 7th day of the week. The technician earns the bonus only when they are
- * marked PRESENT on the bonus day AND worked at least 6 of the 7 days of that week (the 6 days before it + the
- * bonus day itself, so one absent day is allowed). The bonus is added to "Salary earned" on top of the normal
- * salary of that day. If they are absent on the bonus day there is no bonus.
+ * The bonus day (default Sunday) is the 7th day of the week. Two ways to earn the bonus:
+ *  1) worked ALL 6 days before the bonus day -> bonus on the bonus day, whether Present (bonus + normal salary)
+ *     or Absent / Leave (bonus only);
+ *  2) worked 5 of the 6 days before (one absent) -> bonus only if marked PRESENT on the bonus day
+ *     (6 of the 7 days of the week). If absent on the bonus day there is no bonus.
+ * The bonus is added to "Salary earned" of that day's entry.
  * ===================================================================== */
 const WB_COUNT_HALF_DAY = false;     // true = a half day also counts as a worked day
 let wbPrev = {};                     // technician id -> days worked in the 6 days before currentDay
@@ -747,16 +749,16 @@ function wbCountWorked(rows, id){
 }
 const WB_MIN_WEEK_DAYS = 6;          // worked days needed in the 7-day week INCLUDING the bonus day itself
 function wbDayCounts(att){ return att === 'present' || (WB_COUNT_HALF_DAY && att === 'half_day'); }
-/* att = attendance on the bonus day. ok = the bonus is really earned (enough days AND present on the bonus day);
-   enough = only the days-worked condition is met (the bonus day still has to be marked Present). */
+/* att = attendance on the bonus day. full = worked all 6 days before (bonus even when absent);
+   enough = worked at least 5 of the 6 (bonus once marked Present); ok = the bonus is earned for this att. */
 function wbFor(id, day, worked, att){
   const c = wbCfg(id); if(!c) return null;
   if(new Date(day + 'T00:00:00').getDay() !== c.day) return null;
   const amt = c.amt !== null ? c.amt : rateFor(id, day).sal;          // empty amount = that day's normal daily salary
   const w = worked == null ? (wbPrev[String(id)] || 0) : worked;       // days worked in the 6 days before
   const need = WB_MIN_WEEK_DAYS - 1;
-  const enough = w >= need && amt > 0;
-  return { amt, worked:w, need, enough, ok: enough && wbDayCounts(att) };
+  const enough = w >= need && amt > 0, full = w >= 6 && amt > 0;
+  return { amt, worked:w, need, enough, full, ok: full || (enough && wbDayCounts(att)) };
 }
 async function wbWorkedFresh(id, day){ return wbCountWorked(await gsRun('listSalaryEntries', id, addDays(day, -6), addDays(day, -1)), id); }
 /* The special bonus is marked in the entry's note as "⭐ SPECIAL BONUS <amount>", so it shows everywhere the note is shown. */
@@ -772,7 +774,8 @@ function refreshSpecial(card){
 }
 function wbBoxHtml(id){
   const w = wbFor(id, currentDay); if(!w) return '';
-  return w.enough ? `<div class="wbbox ok">⭐ 7th-day bonus ${rs(w.amt)} — worked ${w.worked} of the 6 days before (${w.worked + 1} of 7 this week once present today). It is added to Salary earned when marked Present.</div>`
+  return w.full ? `<div class="wbbox ok">⭐ 7th-day bonus ${rs(w.amt)} — worked all 6 days before. It is added to Salary earned, whether Present (on top of salary) or Absent (bonus only).</div>`
+       : w.enough ? `<div class="wbbox ok">⭐ 7th-day bonus ${rs(w.amt)} — worked ${w.worked} of the 6 days before (${w.worked + 1} of 7 this week once present today). It is added to Salary earned only when marked Present.</div>`
               : `<div class="wbbox no">🎁 7th-day bonus not earned — worked ${w.worked} of the 6 days before; needs at least ${w.need} (6 of 7 days including today)${w.amt > 0 ? '' : ' (no bonus amount: set a salary or bonus amount)'}.</div>`;
 }
 const RT_DAYS = [[1,'Monday'],[2,'Tuesday'],[3,'Wednesday'],[4,'Thursday'],[5,'Friday'],[6,'Saturday'],[0,'Sunday']];
@@ -803,7 +806,7 @@ async function openRateSettings(){
     <div class="rt-wb" id="rtWb"><label><input type="checkbox" id="rtWbOn"> 🎁 7th-day bonus for this technician</label>
       <div class="wbfields"><div><label for="rtWbDay">Bonus day</label><select id="rtWbDay">${RT_DAYS.slice().sort((a, b) => (a[0] || 7) - (b[0] || 7)).map(([wd, nm]) => `<option value="${wd}">${nm}</option>`).join('')}</select></div>
         <div><label for="rtWbAmt">Bonus amount</label><input type="number" id="rtWbAmt" min="0" step="0.01" placeholder="Same as that day's salary"></div></div>
-      <div class="defhint">Only for the technicians you switch this on for. If they work at least 6 of the 7 days of the week (one absent day is allowed) and are marked Present on the bonus day, this amount is added to that day's salary. No bonus if they are absent on the bonus day.</div></div>
+      <div class="defhint">Only for the technicians you switch this on for. If they worked all 6 days before the bonus day, this amount is added on the bonus day whether they are Present (on top of the normal salary) or Absent (bonus only). If they worked only 5 of those 6 days, they get it only when marked Present on the bonus day (6 of 7 days).</div></div>
     <div class="rt-tools"><button type="button" class="btn btn-ghost" id="rtCopyAll">Copy this to all technicians</button><button type="button" class="btn btn-ghost" id="rtClear">Clear this technician</button>
       <button type="button" class="btn btn-ghost" id="rtExport">⬇ Export</button><button type="button" class="btn btn-ghost" id="rtImport">⬆ Import</button><input type="file" id="rtFile" accept="application/json,.json" class="hidden"></div>
     <h3>All technicians (tap a row to edit)</h3>
@@ -1189,7 +1192,7 @@ function validateRow(r){
   if(errs.length) return { errs, warns };
   const b = bf[r.id] || { salary:0, transport:0 };
   if(r.att === 'present' && r.salDue === 0) warns.push({ f:'salDue', msg:'Marked Present but salary earned is 0.' });
-  const wbAmt = 0;     // no 7th-day bonus on an absent / leave day
+  const wbv = wbFor(r.id, currentDay, null, r.att), wbAmt = wbv && wbv.ok ? wbv.amt : 0;     // 7th-day bonus may be earned even when absent (worked all 6 days before)
   if((r.att === 'absent' || r.att === 'leave') && (r.salDue > wbAmt + EPS || r.trDue > 0)) warns.push({ f: r.salDue > wbAmt + EPS ? 'salDue' : 'trDue', msg:'Marked ' + ATT[r.att] + ' but an amount is earned.' });
   if(r.salPaid > r.salDue + EPS) warns.push({ f:'salPaid', msg:'Salary paid is ' + rs(r.salPaid - r.salDue) + ' more than earned.' });
   if(r.trPaid > r.trDue + EPS) warns.push({ f:'trPaid', msg:'Transport paid is ' + rs(r.trPaid - r.trDue) + ' more than earned.' });
@@ -1263,7 +1266,7 @@ function setAttendance(card, a){
   const sal = card.querySelector('[data-f="salDue"]'), tr = card.querySelector('[data-f="trDue"]');
   const rt = rateFor(card.dataset.id, currentDay), dS = rt.sal, dT = rt.tr;      // technician / weekday rate, else Defaults
   const free = (el, key) => el.value === '' || Number(el.value) === 0 || el.value === card.dataset[key];
-  const wb = wbFor(card.dataset.id, currentDay, null, a), bonus = wb && wb.ok ? wb.amt : 0;     // 7th-day bonus: only when Present on the bonus day, added on top of salary
+  const wb = wbFor(card.dataset.id, currentDay, null, a), bonus = wb && wb.ok ? wb.amt : 0;     // 7th-day bonus: on top of salary when Present, alone when Absent (only if all 6 days before were worked)
   const noteEl = card.querySelector('[data-f="note"]');
   if(noteEl){ if(bonus) noteEl.value = withSpecial(noteEl.value, bonus);      // marks the entry as SPECIAL (shows in every list)
               else if(specialOf(noteEl.value)) noteEl.value = stripSpecial(noteEl.value); }
@@ -2576,7 +2579,11 @@ $('scanMode').addEventListener('click', e => {
         if(have.has(String(t.id))) continue;
         const card = () => currentDay === day ? document.querySelector(`.tc[data-id="${t.id}"]`) : null;
         if(card() && card().classList.contains('dirty')) continue;          // admin is editing this one
-        const bonus = 0;                                                    // no 7th-day bonus on an absent day
+        let bonus = 0;
+        if(wbCfg(t.id)){
+          try{ const w = wbFor(t.id, day, await wbWorkedFresh(t.id, day), 'absent'); if(w && w.ok) bonus = w.amt; }
+          catch(e){ continue; }                                             // try again next round
+        }
         const again = await gsRun('listSalaryEntries', t.id, day, day);     // a scan may have arrived meanwhile
         if((again || []).some(e => String(e.technician_id) === String(t.id))) continue;
         const note = bonus ? withSpecial(null, bonus) : null;
